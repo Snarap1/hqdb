@@ -75,7 +75,7 @@ password = "${cmd:pass show hqdb/secured}"
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
 	waitForText(t, tm, "secrets file beside the config")
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
-	waitForText(t, tm, "${file:PROD_PASSWORD}")
+	waitForText(t, tm, "${file:prod}")
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
 	waitForText(t, tm, "Run hqdb check to confirm")
 
@@ -85,7 +85,7 @@ password = "${cmd:pass show hqdb/secured}"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(got), `password = "${file:PROD_PASSWORD}"`) {
+	if !strings.Contains(string(got), `password = "${file:prod}"`) {
 		t.Errorf("the config was not patched:\n%s", got)
 	}
 	if strings.Contains(string(got), `password = "literal"`) {
@@ -95,10 +95,10 @@ password = "${cmd:pass show hqdb/secured}"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(keys) != 1 || keys[0] != "PROD_PASSWORD" {
-		t.Errorf("the secrets file keys = %v, want PROD_PASSWORD alone", keys)
+	if len(keys) != 1 || keys[0] != "prod" {
+		t.Errorf("the secrets file keys = %v, want prod alone", keys)
 	}
-	if value, _, found, err := secrets.Lookup([]string{setup.SecretsFile(cfgPath)}, "PROD_PASSWORD"); err != nil || !found || value != "literal" {
+	if value, _, found, err := secrets.Lookup([]string{setup.SecretsFile(cfgPath)}, "prod"); err != nil || !found || value != "literal" {
 		t.Errorf("the secrets file value = %q, %v, %v; want literal", value, found, err)
 	}
 	// The done screen reports the move; any key quits.

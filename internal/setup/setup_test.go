@@ -341,7 +341,7 @@ func TestStoresFile(t *testing.T) {
 	if !file.Available {
 		t.Error("the secrets file store must be available everywhere")
 	}
-	if got := file.Reference("my prod"); got != "${file:MY_PROD_PASSWORD}" {
+	if got := file.Reference("my prod"); got != "${file:my prod}" {
 		t.Errorf("reference = %q", got)
 	}
 	s := Secret{Profile: "my prod", Kind: KindPassword, Value: "s3cr et", File: configFile}
@@ -378,7 +378,7 @@ func TestStoresFile(t *testing.T) {
 	}
 	// Re-running updates the key instead of doubling it, and leaves other
 	// profiles' keys alone.
-	if err := SaveFile(path, "OTHER_PASSWORD", "other"); err != nil {
+	if err := SaveFile(path, "other", "other"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := file.Move(nil, s, "rotated"); err != nil {
@@ -388,7 +388,7 @@ func TestStoresFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(keys, []string{"MY_PROD_PASSWORD", "OTHER_PASSWORD"}) {
+	if !reflect.DeepEqual(keys, []string{"my prod", "other"}) {
 		t.Errorf("keys = %v, want both, sorted", keys)
 	}
 	if err := file.Verify(nil, s, "rotated"); err != nil {
@@ -487,21 +487,21 @@ func TestStoresWindowsHasTheFileOnly(t *testing.T) {
 func TestFindMissing(t *testing.T) {
 	const text = `[profiles.prod]
 adapter = "postgres"
-password = "${file:PROD_PASSWORD}"
+password = "${file:prod}"
 
 [profiles.shared]
 adapter = "postgres"
-password = "${file:PROD_PASSWORD}"
+password = "${file:prod}"
 
 [profiles.odbc]
 adapter = "odbc"
-conn_str = ["Server=h,1433;", "Pwd=${file:ODBC_PASSWORD};"]
+conn_str = ["Server=h,1433;", "Pwd=${file:odbc};"]
 
 [profiles.done]
 adapter = "redis"
 `
 	cfg, path := loadFrom(t, text)
-	if err := SaveFile(SecretsFile(path), "ODBC_PASSWORD", "there"); err != nil {
+	if err := SaveFile(SecretsFile(path), "odbc", "there"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := FindMissing(cfg)
@@ -509,7 +509,7 @@ adapter = "redis"
 		t.Fatal(err)
 	}
 	want := []Missing{
-		{Profile: "prod", Key: "PROD_PASSWORD", File: path},
+		{Profile: "prod", Key: "prod", File: path},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("FindMissing = %+v, want %+v (a key two profiles name is asked once)", got, want)
@@ -520,19 +520,19 @@ func TestWriteSavesMissingValues(t *testing.T) {
 	dir := t.TempDir()
 	configFile := filepath.Join(dir, "hqdb.toml")
 	results := Write([]Filled{
-		{Missing: Missing{Profile: "prod", Key: "PROD_PASSWORD", File: configFile}, Value: "pw"},
-		{Missing: Missing{Profile: "other", Key: "OTHER_PASSWORD", File: configFile}, Value: ""},
+		{Missing: Missing{Profile: "prod", Key: "prod", File: configFile}, Value: "pw"},
+		{Missing: Missing{Profile: "other", Key: "other", File: configFile}, Value: ""},
 	})
 	if len(results) != 2 {
 		t.Fatalf("Write = %+v, want two results", results)
 	}
-	if !results[0].Ok || results[0].Kind != KindFile || results[0].Reference != "${file:PROD_PASSWORD}" {
+	if !results[0].Ok || results[0].Kind != KindFile || results[0].Reference != "${file:prod}" {
 		t.Errorf("first result = %+v", results[0])
 	}
 	if results[1].Ok || results[1].Err == nil {
 		t.Errorf("an empty value must fail: %+v", results[1])
 	}
-	value, _, found, err := secrets.Lookup([]string{SecretsFile(configFile)}, "PROD_PASSWORD")
+	value, _, found, err := secrets.Lookup([]string{SecretsFile(configFile)}, "prod")
 	if err != nil || !found || value != "pw" {
 		t.Errorf("secrets file = %q, %v, %v; want pw", value, found, err)
 	}
@@ -577,7 +577,7 @@ password = "keep-me"
 	if len(results) != 1 || !results[0].Ok {
 		t.Fatalf("Apply = %+v", results)
 	}
-	if results[0].Reference != "${file:PROD_PASSWORD}" {
+	if results[0].Reference != "${file:prod}" {
 		t.Errorf("reference = %q", results[0].Reference)
 	}
 	after, err := config.FileDoc(path)
@@ -585,7 +585,7 @@ password = "keep-me"
 		t.Fatal(err)
 	}
 	p := after["profiles"].(map[string]any)["prod"].(map[string]any)
-	if p["password"] != "${file:PROD_PASSWORD}" {
+	if p["password"] != "${file:prod}" {
 		t.Errorf("prod password = %v", p["password"])
 	}
 	keep := after["profiles"].(map[string]any)["keep"].(map[string]any)
@@ -593,11 +593,11 @@ password = "keep-me"
 		t.Errorf("keep password = %v, want untouched", keep["password"])
 	}
 	secretsPath := SecretsFile(path)
-	if _, _, found, err := secrets.Lookup([]string{secretsPath}, "PROD_PASSWORD"); err != nil || !found {
+	if _, _, found, err := secrets.Lookup([]string{secretsPath}, "prod"); err != nil || !found {
 		t.Errorf("the secrets file does not carry the value: %v, %v", found, err)
 	}
-	if keepKeys, err := Keys(secretsPath); err != nil || !reflect.DeepEqual(keepKeys, []string{"PROD_PASSWORD"}) {
-		t.Errorf("secrets keys = %v, %v; want PROD_PASSWORD alone", keepKeys, err)
+	if keepKeys, err := Keys(secretsPath); err != nil || !reflect.DeepEqual(keepKeys, []string{"prod"}) {
+		t.Errorf("secrets keys = %v, %v; want prod alone", keepKeys, err)
 	}
 }
 
@@ -630,5 +630,26 @@ password = "literal"
 	got, _ := os.ReadFile(path)
 	if strings.Contains(string(got), "${cmd:pass") {
 		t.Errorf("the config was patched although the store failed:\n%s", got)
+	}
+}
+
+// TestKeyName pins the wizard's key naming: the Profile name itself, so
+// `${file:pg-dev}` names its Profile, with a normalized fallback only for
+// a name a reference cannot carry.
+func TestKeyName(t *testing.T) {
+	cases := []struct{ profile, want string }{
+		{"pg-dev", "pg-dev"},
+		{"my prod", "my prod"},
+		{"Prod_1", "Prod_1"},
+		{"a}b", "A_B"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := KeyName(c.profile); got != c.want {
+			t.Errorf("KeyName(%q) = %q, want %q", c.profile, got, c.want)
+		}
+	}
+	if got := KeyName("prod"); strings.Contains(got, "PASSWORD") {
+		t.Errorf("KeyName(%q) = %q, want no password suffix", "prod", got)
 	}
 }

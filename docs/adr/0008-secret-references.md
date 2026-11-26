@@ -30,9 +30,11 @@ A `.sh` file that is sourced is a file of plain text secrets whose blast radius 
 The file is flat TOML, one key per credential:
 
 ```toml
-PG_DEV_PASSWORD = "throwaway"
-PROD_PASSWORD = "s3cr et"
+pg-dev = "throwaway"
+prod = "s3cr et"
 ```
+
+`hqdb setup` names a key after the Profile it belongs to: Profile names are unique in the merged config, so two Profiles can never share one, and `${file:pg-dev}` says which Profile the value serves without a suffix to remember. A key written by hand can be anything.
 
 It is written mode `0600` by `hqdb setup` (ADR-0009) and belongs in `.gitignore`.
 The first file that sets a key answers, even when the answer is empty: an empty value is an error naming the file, because it means the key was never filled in.

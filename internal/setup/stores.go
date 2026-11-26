@@ -56,8 +56,16 @@ type Store struct {
 	Verify func(run Runner, s Secret, secret string) error
 }
 
-// KeyName is the secrets file key the wizard writes for a Profile.
+// KeyName is the secrets file key the wizard writes for a Profile: the
+// Profile name itself. Names are unique in the merged config, so two
+// Profiles can never share a key, and `${file:pg-dev}` says which Profile
+// the value belongs to without a suffix to remember. A name a
+// ${file:...} reference cannot carry (one holding "}") falls back to the
+// upper-cased form with everything outside [A-Z0-9] replaced by "_".
 func KeyName(profile string) string {
+	if profile != "" && !strings.Contains(profile, "}") {
+		return profile
+	}
 	var b strings.Builder
 	for _, r := range strings.ToUpper(profile) {
 		switch {
@@ -67,7 +75,7 @@ func KeyName(profile string) string {
 			b.WriteRune('_')
 		}
 	}
-	return b.String() + "_PASSWORD"
+	return b.String()
 }
 
 // SecretsFile is the secrets file that belongs to the config file

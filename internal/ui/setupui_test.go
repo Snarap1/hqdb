@@ -216,7 +216,7 @@ password = "beta-secret"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(got), `password = "${file:ALPHA_PASSWORD}"`) {
+	if !strings.Contains(string(got), `password = "${file:alpha}"`) {
 		t.Errorf("alpha was not moved to the reference:\n%s", got)
 	}
 	if !strings.Contains(string(got), `password = "beta-secret"`) {
@@ -226,8 +226,8 @@ password = "beta-secret"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(keys) != 1 || keys[0] != "ALPHA_PASSWORD" {
-		t.Errorf("secrets file keys = %v, want ALPHA_PASSWORD alone (beta was not checked)", keys)
+	if len(keys) != 1 || keys[0] != "alpha" {
+		t.Errorf("secrets file keys = %v, want alpha alone (beta was not checked)", keys)
 	}
 }
 
@@ -243,8 +243,8 @@ func TestSetupFillStage(t *testing.T) {
 			t.Fatal(err)
 		}
 		return configFile, []setup.Missing{
-			{Profile: "prod", Key: "PROD_PASSWORD", File: configFile},
-			{Profile: "prod", Key: "REPORT_PASSWORD", File: configFile},
+			{Profile: "prod", Key: "prod", File: configFile},
+			{Profile: "prod", Key: "report", File: configFile},
 		}
 	}
 	stores := setupTestStores()
@@ -271,7 +271,7 @@ func TestSetupFillStage(t *testing.T) {
 			}
 		}
 		path := setup.SecretsFile(configFile)
-		for key, want := range map[string]string{"PROD_PASSWORD": "one", "REPORT_PASSWORD": "two"} {
+		for key, want := range map[string]string{"prod": "one", "report": "two"} {
 			got, _, found, err := secrets.Lookup([]string{path}, key)
 			if err != nil || !found || got != want {
 				t.Errorf("%s = %q, %v, %v; want %q", key, got, found, err, want)
@@ -331,7 +331,7 @@ func TestPrintPlan(t *testing.T) {
 		{Profile: "prod", Kind: setup.KindPassword, Value: "literal", File: "/cfg/hqdb.toml"},
 	}
 	missing := []setup.Missing{
-		{Profile: "stage", Key: "STAGE_PASSWORD", File: "/cfg/hqdb.toml"},
+		{Profile: "stage", Key: "stage", File: "/cfg/hqdb.toml"},
 	}
 	var out bytes.Buffer
 	PrintPlan(&out, found, missing)
@@ -342,7 +342,7 @@ func TestPrintPlan(t *testing.T) {
 		"password",
 		"/cfg/hqdb.toml",
 		"values the config references but no secrets file carries:",
-		"STAGE_PASSWORD",
+		"stage",
 		"/cfg/hqdb.secrets.toml",
 		"run hqdb setup in a terminal",
 	} {

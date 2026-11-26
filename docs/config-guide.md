@@ -55,7 +55,7 @@ Instead of the secret itself, any string option may carry a reference to where t
 adapter = "postgres"
 host = "db.internal"
 user = "app"
-password = "${file:PROD_PASSWORD}"           # hqdb.secrets.toml, the shared-config form
+password = "${file:prod}"                   # hqdb.secrets.toml, the shared-config form
 # password = "${cmd:pass show db/prod}"          # pass, gopass
 # password = "${cmd:op read op://team/prod/db/password}"   # 1Password
 # password = "${cmd:vault kv get -field=password secret/prod/db}"   # HashiCorp Vault
@@ -79,9 +79,11 @@ The closest file that sets a key answers; a key set to `""` counts as unfilled, 
 The format is flat TOML, written by `hqdb setup` mode 0600:
 
 ```toml
-PROD_PASSWORD = "s3cr et"
-STAGING_PASSWORD = "another"
+prod = "s3cr et"
+staging = "another"
 ```
+
+The key is the Profile name, which is how `hqdb setup` writes it: Profile names are unique in the merged config, so two Profiles cannot share a key, and the file reads as "this value belongs to this Profile". A key you write by hand can be anything.
 
 ```
 # .gitignore
@@ -294,7 +296,7 @@ conn_str = "mongodb+srv://app:secret@cluster0.example.mongodb.net/appdb?retryWri
 For `postgres`, `mysql`, `mssql`, and `clickhouse`, `conn_str` may be a URL whose scheme is `postgres://`, `mysql://`, `sqlserver://`, `http://`, `https://`, or `clickhouse://`.
 The path sets the database (`database` for clickhouse, `dbname` otherwise); the authority sets `host`, `port`, `user`, `password`.
 URL parts only fill keys absent from the profile: explicit keys always win.
-Secret references (section 1, Credentials) expand inside the URL, so `postgres://app:${file:PROD_PASSWORD}@host/db` connects with the value from the secrets file.
+Secret references (section 1, Credentials) expand inside the URL, so `postgres://app:${file:prod}@host/db` connects with the value from the secrets file.
 
 ```toml
 [profiles.url-pg]
@@ -313,7 +315,7 @@ A missing port becomes `1433`; a missing `Server` is the error `ODBC conn_str ha
 `Encrypt` maps as: `no`, `false`, `0`, `optional` to `disable`; `strict` to `strict`; anything else, including `yes` and `true`, to `true`.
 
 `conn_str` may be a string or a list of strings, joined with a single space.
-Secret references (section 1, Credentials) expand in each element before the join, so `"Pwd=${file:PROD_PASSWORD};"` works.
+Secret references (section 1, Credentials) expand in each element before the join, so `"Pwd=${file:prod};"` works.
 Real profiles use the list form, and each element ends with `;`:
 
 ```toml

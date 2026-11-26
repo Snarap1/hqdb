@@ -55,7 +55,7 @@ adapter = "postgres"
 host = "127.0.0.1"
 port = 55432
 user = "hq"
-password = "${file:PG_PASSWORD}"
+password = "${file:pg-file}"
 dbname = "hqdb"
 
 [profiles.pg-cmd]
@@ -149,7 +149,7 @@ port = 56379
 		t.Fatal(err)
 	}
 	secretsPath := filepath.Join(dir, config.SecretFileName)
-	if err := os.WriteFile(secretsPath, []byte("PG_PASSWORD = \"hq\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretsPath, []byte("pg-file = \"hq\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(bin, "mcp")
