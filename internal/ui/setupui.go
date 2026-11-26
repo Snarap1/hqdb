@@ -45,8 +45,12 @@ type SetupModel struct {
 	storeIdx int
 	results  []setup.Result
 	err      error
-	width    int
-	height   int
+	// notice is the wizard's own complaint about the current stage, such
+	// as entering the store step with nothing selected. It never carries a
+	// secret.
+	notice string
+	width  int
+	height int
 }
 
 // NewSetupModel builds the wizard over the found secrets and the
@@ -103,13 +107,18 @@ func (m SetupModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if m.cursor < len(m.secrets)-1 {
 				m.cursor++
 			}
-		case " ", "enter":
-			if s == " " {
-				m.checked[m.cursor] = !m.checked[m.cursor]
+		case "space", " ":
+			// bubbletea names the key "space"; " " is kept for the raw
+			// form. Space only toggles: the default is all checked, so
+			// advancing here would carry every other credential along.
+			m.checked[m.cursor] = !m.checked[m.cursor]
+			m.notice = ""
+		case "enter":
+			if !m.anyChecked() {
+				m.notice = "nothing is selected: space toggles a credential, a selects or clears them all"
+				return m, nil
 			}
-			if m.anyChecked() {
-				m.stage, m.cursor = setupPickStore, 0
-			}
+			m.notice, m.stage, m.cursor = "", setupPickStore, 0
 		case "a":
 			all := true
 			for i := range m.secrets {
@@ -124,7 +133,7 @@ func (m SetupModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "q":
 			return m, tea.Quit
 		case "esc":
-			m.stage, m.cursor = setupPickSecrets, 0
+			m.notice, m.stage, m.cursor = "", setupPickSecrets, 0
 		case "up", "k":
 			if m.cursor > 0 {
 				m.cursor--
@@ -200,6 +209,9 @@ func (m SetupModel) body() string {
 	switch m.stage {
 	case setupPickSecrets:
 		fmt.Fprintln(&b, setupHintStyle.Render("Literal credentials found. Space toggles, a all, Enter continues, q quits."))
+		if m.notice != "" {
+			fmt.Fprintln(&b, setupFailStyle.Render(m.notice))
+		}
 		fmt.Fprintln(&b)
 		for i, s := range m.secrets {
 			mark, row := " ", m.secretRow(s)
