@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Snarap1/hqdb/internal/catalog"
+	"github.com/Snarap1/hqdb/internal/config"
 	"github.com/Snarap1/hqdb/internal/ddl"
 	"github.com/Snarap1/hqdb/internal/server"
 )
@@ -45,15 +46,16 @@ func startE2E(t *testing.T) *e2eSession {
 	}
 	// pg-rw and mongo-rw are pg-dev and mongo-dev with read-write access:
 	// the same databases, unscreened.
-	// pg-env and pg-cmd are pg-dev with the password behind a secret
-	// reference (ADR-0008): the same database, resolved at open time.
+	// pg-file and pg-cmd are pg-dev with the password behind a secret
+	// reference (ADR-0008): the same database, resolved at open time. The
+	// secrets file below carries the value for pg-file.
 	cfg = append(cfg, []byte(`
-[profiles.pg-env]
+[profiles.pg-file]
 adapter = "postgres"
 host = "127.0.0.1"
 port = 55432
 user = "hq"
-password = "${env:HQDB_E2E_PASSWORD}"
+password = "${file:PG_PASSWORD}"
 dbname = "hqdb"
 
 [profiles.pg-cmd]
@@ -146,9 +148,13 @@ port = 56379
 	if err := os.WriteFile(cfgPath, cfg, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	secretsPath := filepath.Join(dir, config.SecretFileName)
+	if err := os.WriteFile(secretsPath, []byte("PG_PASSWORD = \"hq\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(bin, "mcp")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "HQDB_CONFIG="+cfgPath, "HQDB_E2E_PASSWORD=hq")
+	cmd.Env = append(os.Environ(), "HQDB_CONFIG="+cfgPath)
 	client := mcp.NewClient(&mcp.Implementation{Name: "hqdb-e2e", Version: "0.0.1"}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
@@ -858,12 +864,12 @@ func TestE2EGetDDLUnsupportedAdapters(t *testing.T) {
 }
 
 // TestE2ESecretReferences connects through both reference forms, so the
-// expansion is proven end to end: a password from an environment variable
-// (the form an MCP client's env map fills) and one from a command (the
-// form a secret manager fills).
+// expansion is proven end to end: a password from the secrets file beside
+// the config (the form a team shares) and one from a command (the form a
+// secret manager fills).
 func TestE2ESecretReferences(t *testing.T) {
 	s := startE2E(t)
-	for _, profile := range []string{"pg-env", "pg-cmd"} {
+	for _, profile := range []string{"pg-file", "pg-cmd"} {
 		var out server.RunQueryOut
 		s.ok("run_query", map[string]any{"profile": profile, "sql": "SELECT 1"}, &out)
 	}

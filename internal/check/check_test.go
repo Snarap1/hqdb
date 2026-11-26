@@ -3,11 +3,32 @@ package check
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Snarap1/hqdb/internal/config"
 )
+
+// withSecrets isolates config discovery in a temp HOME whose config
+// directory carries one secrets file, and returns that file's path.
+func withSecrets(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	cfgPath := filepath.Join(dir, "hqdb.toml")
+	if err := os.WriteFile(cfgPath, []byte("[profiles.p]\nadapter = \"postgres\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HQDB_CONFIG", cfgPath)
+	path := filepath.Join(dir, config.SecretFileName)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func testConfig() *config.Config {
 	return &config.Config{
@@ -106,23 +127,28 @@ func TestRunUnknownProfile(t *testing.T) {
 }
 
 func TestRunChecksSecretReferencesWithoutExecuting(t *testing.T) {
-	// --no-probe reports a missing env var and an empty command, and never
-	// runs a ${cmd:...} reference.
+	// --no-probe reports a seeds file key the file does not carry, the
+	// removed ${env:...} form, and an empty command, and never runs a
+	// ${cmd:...} reference.
+	secretsPath := withSecrets(t, "PW = \"v\"\n")
 	cases := []struct {
 		name    string
 		profile map[string]any
 		want    string
 	}{
-		{"missing env var", map[string]any{"adapter": "postgres",
-			"password": "${env:HQDB_CHECK_TEST_MISSING}"},
-			`secret reference ${env:HQDB_CHECK_TEST_MISSING}: environment variable "HQDB_CHECK_TEST_MISSING" is not set`},
+		{"missing file key", map[string]any{"adapter": "postgres",
+			"password": "${file:MISSING}"},
+			"secret reference ${file:MISSING}: MISSING is not set in " + secretsPath + "; run hqdb setup or add the key"},
+		{"removed env form", map[string]any{"adapter": "postgres",
+			"password": "${env:HOME}"},
+			"secret reference ${env:HOME}: the ${env:...} form is no longer supported; " +
+				"store the value in " + config.SecretFileName + " and reference it as ${file:KEY}, or use ${cmd:command}"},
 		{"empty command", map[string]any{"adapter": "redis",
 			"password": "${cmd:}"},
 			`secret reference ${cmd:}: command is empty`},
-		{"set env var", map[string]any{"adapter": "postgres",
-			"password": "${env:HQDB_CHECK_TEST_SET}"}, ""},
+		{"resolvable file key", map[string]any{"adapter": "postgres",
+			"password": "${file:PW}"}, ""},
 	}
-	t.Setenv("HQDB_CHECK_TEST_SET", "v")
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := &config.Config{Profiles: map[string]map[string]any{"p": c.profile}}

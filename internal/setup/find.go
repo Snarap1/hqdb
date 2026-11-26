@@ -13,6 +13,7 @@ package setup
 import (
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/Snarap1/hqdb/internal/config"
@@ -29,6 +30,9 @@ const (
 	KindURL SecretKind = "conn_str"
 	// KindODBC: a Pwd= or Password= value inside an ODBC conn_str.
 	KindODBC SecretKind = "conn_str (odbc)"
+	// KindFile: a value written into a secrets file for a ${file:KEY}
+	// reference the config already carries.
+	KindFile SecretKind = "secrets file"
 )
 
 // Secret is one literal credential found in a Profile.
@@ -43,11 +47,26 @@ type Secret struct {
 }
 
 // Find returns every literal credential in cfg, Profile names in sorted
-// order. A value that already carries a ${env:...} or ${cmd:...}
+// order. A value that already carries a ${file:KEY} or ${cmd:...}
 // reference is not reported: it is secured by its own definition.
 func Find(cfg *config.Config) ([]Secret, error) {
-	// A Profile is contributed by the last file defining its table, so
-	// remember that file per name while walking the merge order.
+	contrib, err := contributingFiles()
+	if err != nil {
+		return nil, err
+	}
+	var out []Secret
+	for _, name := range config.SortedProfileNames(cfg) {
+		s, ok := literalSecret(name, contrib[name], cfg.Profiles[name])
+		if ok {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// contributingFiles maps every Profile name to the config file that
+// contributes it: the last file defining its table in the merge order.
+func contributingFiles() (map[string]string, error) {
 	contrib := map[string]string{}
 	paths, err := config.FilePaths()
 	if err != nil {
@@ -63,14 +82,73 @@ func Find(cfg *config.Config) ([]Secret, error) {
 			contrib[name] = path
 		}
 	}
-	var out []Secret
+	return contrib, nil
+}
+
+// Missing is one ${file:KEY} reference of a Profile whose key no secrets
+// file provides. hqdb setup asks for such a value, so a config cloned
+// from a teammate works after typing the passwords once.
+type Missing struct {
+	Profile string
+	Key     string
+	// File is the config file that contributes the Profile; its
+	// directory carries the secrets file the key is written into.
+	File string
+}
+
+// FindMissing returns every ${file:KEY} reference whose key no searched
+// secrets file sets, Profiles in sorted order and the keys of one Profile
+// in the order they appear. A key two Profiles name is reported once.
+func FindMissing(cfg *config.Config) ([]Missing, error) {
+	files, err := config.SecretFiles()
+	if err != nil {
+		return nil, err
+	}
+	contrib, err := contributingFiles()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []Missing
 	for _, name := range config.SortedProfileNames(cfg) {
-		s, ok := literalSecret(name, contrib[name], cfg.Profiles[name])
-		if ok {
-			out = append(out, s)
+		for _, key := range profileFileKeys(cfg.Profiles[name]) {
+			if seen[key] {
+				continue
+			}
+			if _, _, found, err := secrets.Lookup(files, key); err != nil {
+				return nil, err
+			} else if found {
+				continue
+			}
+			seen[key] = true
+			out = append(out, Missing{Profile: name, Key: key, File: contrib[name]})
 		}
 	}
 	return out, nil
+}
+
+// profileFileKeys returns the ${file:KEY} keys a Profile table names, in
+// the order they appear in the sorted option keys.
+func profileFileKeys(p map[string]any) []string {
+	keys := make([]string, 0, len(p))
+	for k := range p {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var out []string
+	for _, k := range keys {
+		switch t := p[k].(type) {
+		case string:
+			out = append(out, secrets.FileKeys(t)...)
+		case []any:
+			for _, e := range t {
+				if s, ok := e.(string); ok {
+					out = append(out, secrets.FileKeys(s)...)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // literalSecret reports the literal credential of one Profile table.

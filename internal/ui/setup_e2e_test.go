@@ -11,27 +11,27 @@ import (
 	"github.com/charmbracelet/x/exp/teatest/v2"
 
 	"github.com/Snarap1/hqdb/internal/config"
+	"github.com/Snarap1/hqdb/internal/secrets"
 	"github.com/Snarap1/hqdb/internal/setup"
 	"github.com/Snarap1/hqdb/internal/ui"
 )
 
 // startSetup starts the setup wizard over the found secrets, offering
-// only the env store so the flow is deterministic and never touches a
-// real secret manager (its Move just writes the env file).
-func startSetup(t *testing.T, cfg *config.Config, envFile string) *teatest.TestModel {
+// only the secrets file store so the flow is deterministic and never
+// touches a real secret manager (its Move just writes the file).
+func startSetup(t *testing.T, cfg *config.Config) *teatest.TestModel {
 	t.Helper()
 	found, err := setup.Find(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var stores []setup.Store
-	for _, s := range setup.Stores(envFile) {
-		if s.ID == "env" {
-			s.Available = true
-			stores = []setup.Store{s}
+	for _, s := range setup.Stores() {
+		if s.ID == "file" {
+			stores = append(stores, s)
 		}
 	}
-	tm := teatest.NewTestModel(t, ui.NewSetupModel(found, stores, nil), teatest.WithInitialTermSize(100, 30))
+	tm := teatest.NewTestModel(t, ui.NewSetupModel(found, nil, stores, nil), teatest.WithInitialTermSize(100, 30))
 	t.Cleanup(func() {
 		tm.Quit()
 		time.Sleep(50 * time.Millisecond)
@@ -60,8 +60,7 @@ password = "${cmd:pass show hqdb/secured}"
 	if err != nil {
 		t.Fatal(err)
 	}
-	envFile := filepath.Join(t.TempDir(), "env.sh")
-	tm := startSetup(t, cfg, envFile)
+	tm := startSetup(t, cfg)
 
 	// The list names the one literal credential without rendering it:
 	// the secret is lowercase "literal", while the hint says "Literal".
@@ -74,9 +73,9 @@ password = "${cmd:pass show hqdb/secured}"
 	}
 	// Enter picks the secrets, Enter the env store, Enter confirms.
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
-	waitForText(t, tm, "environment variable file")
+	waitForText(t, tm, "secrets file beside the config")
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
-	waitForText(t, tm, "${env:HQDB_PROD_PASSWORD}")
+	waitForText(t, tm, "${file:PROD_PASSWORD}")
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
 	waitForText(t, tm, "Run hqdb check to confirm")
 
@@ -86,21 +85,21 @@ password = "${cmd:pass show hqdb/secured}"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(got), `password = "${env:HQDB_PROD_PASSWORD}"`) {
+	if !strings.Contains(string(got), `password = "${file:PROD_PASSWORD}"`) {
 		t.Errorf("the config was not patched:\n%s", got)
 	}
 	if strings.Contains(string(got), `password = "literal"`) {
 		t.Errorf("the literal survived:\n%s", got)
 	}
-	env, err := os.ReadFile(envFile)
+	keys, err := setup.Keys(setup.SecretsFile(cfgPath))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(env), "HQDB_PROD_PASSWORD='literal'") {
-		t.Errorf("the env file misses the value:\n%s", env)
+	if len(keys) != 1 || keys[0] != "PROD_PASSWORD" {
+		t.Errorf("the secrets file keys = %v, want PROD_PASSWORD alone", keys)
 	}
-	if strings.Contains(string(env), "HQDB_SECURED") {
-		t.Errorf("the already-referenced profile was moved anyway:\n%s", env)
+	if value, _, found, err := secrets.Lookup([]string{setup.SecretsFile(cfgPath)}, "PROD_PASSWORD"); err != nil || !found || value != "literal" {
+		t.Errorf("the secrets file value = %q, %v, %v; want literal", value, found, err)
 	}
 	// The done screen reports the move; any key quits.
 	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})

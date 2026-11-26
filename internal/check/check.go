@@ -91,10 +91,14 @@ func checkProfile(ctx context.Context, cfg *config.Config, name string, probe bo
 	if _, err := config.Validate(p); err != nil {
 		return adapter, "-", err
 	}
-	// Secret references are checked without running any command, so
-	// --no-probe still catches a missing variable; a ${cmd:...} reference
-	// is executed only by the real probe below.
-	if err := secrets.Check(p); err != nil {
+	// Secret references are checked without running any command: a
+	// ${file:KEY} must resolve in a local secrets file, and a ${cmd:...}
+	// reference is executed only by the real probe below.
+	files, err := config.SecretFiles()
+	if err != nil {
+		return adapter, "-", err
+	}
+	if err := secrets.Check(p, files); err != nil {
 		return adapter, "-", err
 	}
 	a, _ := config.ProfileAccess(p)

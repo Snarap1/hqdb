@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Snarap1/hqdb/internal/config"
+	"github.com/Snarap1/hqdb/internal/secrets"
 )
 
 // loadFrom writes text as the only config file in an isolated HOME and
@@ -92,7 +93,7 @@ func TestHasLiteral(t *testing.T) {
 		want bool
 	}{
 		{"literal password", map[string]any{"password": "x"}, true},
-		{"referenced password", map[string]any{"password": "${env:X}"}, false},
+		{"referenced password", map[string]any{"password": "${file:X}"}, false},
 		{"empty password", map[string]any{"password": ""}, false},
 		{"url with password", map[string]any{"conn_str": "postgres://u:p@h/db"}, true},
 		{"odbc password", map[string]any{"conn_str": []any{"Pwd=x;"}}, true},
@@ -281,7 +282,7 @@ columns = ["name"]
 }
 
 func TestStoresPass(t *testing.T) {
-	stores := Stores("")
+	stores := Stores()
 	var pass *Store
 	for i := range stores {
 		if stores[i].ID == "pass" {
@@ -301,62 +302,111 @@ func TestStoresPass(t *testing.T) {
 		ranCmd, ranArgs, ranStdin = command, args, stdin
 		return "stored-secret\n", nil
 	}
-	if _, err := pass.Move(run, "prod", "stored-secret"); err != nil {
+	s := Secret{Profile: "prod"}
+	if _, err := pass.Move(run, s, "stored-secret"); err != nil {
 		t.Fatal(err)
 	}
 	if ranCmd != "pass" || !reflect.DeepEqual(ranArgs, []string{"insert", "-m", "-f", "hqdb/prod"}) || ranStdin != "stored-secret\n" {
 		t.Errorf("Move ran %s %v with stdin %q, want pass insert -m -f over stdin", ranCmd, ranArgs, ranStdin)
 	}
-	if err := pass.Verify(run, "prod", "stored-secret"); err != nil {
+	if err := pass.Verify(run, s, "stored-secret"); err != nil {
 		t.Errorf("Verify = %v, want a pass", err)
 	}
-	if err := pass.Verify(run, "prod", "other"); err == nil {
+	if err := pass.Verify(run, s, "other"); err == nil {
 		t.Error("Verify must fail on a mismatch")
 	} else if !strings.Contains(err.Error(), "did not read back") {
 		t.Errorf("Verify = %v, want the read-back wording", err)
 	}
 }
 
-func TestStoresEnvFile(t *testing.T) {
-	envFile := filepath.Join(t.TempDir(), "env.sh")
-	stores := Stores(envFile)
-	var env *Store
-	for i := range stores {
-		if stores[i].ID == "env" {
-			env = &stores[i]
+// TestStoresFile pins the store every platform gets: the value goes into
+// hqdb.secrets.toml beside the config that contributes the Profile, and
+// the config gets a ${file:KEY} reference (ADR-0009).
+func TestStoresFile(t *testing.T) {
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "hqdb.toml")
+	if err := os.WriteFile(configFile, []byte("[profiles.prod]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var file *Store
+	for i := range Stores() {
+		if Stores()[i].ID == "file" {
+			s := Stores()[i]
+			file = &s
 		}
 	}
-	if got := env.Reference("my prod"); got != "${env:HQDB_MY_PROD_PASSWORD}" {
+	if file == nil {
+		t.Fatal("secrets file store missing")
+	}
+	if !file.Available {
+		t.Error("the secrets file store must be available everywhere")
+	}
+	if got := file.Reference("my prod"); got != "${file:MY_PROD_PASSWORD}" {
 		t.Errorf("reference = %q", got)
 	}
-	notes, err := env.Move(nil, "my prod", "s3cr et")
+	s := Secret{Profile: "my prod", Kind: KindPassword, Value: "s3cr et", File: configFile}
+	notes, err := file.Move(nil, s, "s3cr et")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(notes) == 0 || !strings.Contains(notes[0], envFile) {
-		t.Errorf("notes = %q, want the env file wiring", notes)
+	if len(notes) == 0 || !strings.Contains(notes[0], "gitignore") {
+		t.Errorf("notes = %q, want the gitignore hint", notes)
 	}
-	data, err := os.ReadFile(envFile)
+	path := SecretsFile(configFile)
+	if path != filepath.Join(dir, config.SecretFileName) {
+		t.Errorf("secrets file = %q, want it beside the config", path)
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != "export HQDB_MY_PROD_PASSWORD='s3cr et'\n" {
-		t.Errorf("env file = %q", data)
+	if !strings.Contains(string(data), "Keep this file out of version control") {
+		t.Errorf("secrets file misses the header: %q", data)
 	}
-	info, _ := os.Stat(envFile)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if info.Mode().Perm() != 0o600 {
-		t.Errorf("env file mode = %v, want 0600", info.Mode().Perm())
+		t.Errorf("secrets file mode = %v, want 0600", info.Mode().Perm())
 	}
-	// Re-running updates the same variable, not doubles the file.
-	if _, err := env.Move(nil, "my prod", "rotated"); err != nil {
+	if err := file.Verify(nil, s, "s3cr et"); err != nil {
+		t.Errorf("Verify = %v, want a pass", err)
+	}
+	if err := file.Verify(nil, s, "rotated"); err == nil {
+		t.Error("Verify must fail on a mismatch")
+	}
+	// Re-running updates the key instead of doubling it, and leaves other
+	// profiles' keys alone.
+	if err := SaveFile(path, "OTHER_PASSWORD", "other"); err != nil {
 		t.Fatal(err)
 	}
-	data, _ = os.ReadFile(envFile)
-	if strings.Count(string(data), "HQDB_MY_PROD_PASSWORD") != 1 {
-		t.Errorf("env file doubled:\n%s", data)
+	if _, err := file.Move(nil, s, "rotated"); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "rotated") {
-		t.Errorf("env file did not update:\n%s", data)
+	keys, err := Keys(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(keys, []string{"MY_PROD_PASSWORD", "OTHER_PASSWORD"}) {
+		t.Errorf("keys = %v, want both, sorted", keys)
+	}
+	if err := file.Verify(nil, s, "rotated"); err != nil {
+		t.Errorf("Verify after rotation = %v", err)
+	}
+}
+
+func TestSaveFileRefusesBrokenFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hqdb.secrets.toml")
+	if err := os.WriteFile(path, []byte("not toml ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := SaveFile(path, "A", "b")
+	if err == nil || !strings.Contains(err.Error(), "was not changed") {
+		t.Fatalf("SaveFile = %v, want a refusal", err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "not toml [" {
+		t.Errorf("the file changed: %q", data)
 	}
 }
 
@@ -364,7 +414,7 @@ func TestStoresSecretServiceOnLinux(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the linux Secret Service store")
 	}
-	stores := Stores("")
+	stores := Stores()
 	var os *Store
 	for i := range stores {
 		if stores[i].ID == "secret-service" {
@@ -383,43 +433,108 @@ func TestStoresSecretServiceOnLinux(t *testing.T) {
 		ranArgs, ranStdin = args, stdin
 		return "s\n", nil
 	}
-	if _, err := os.Move(run, "prod", "s"); err != nil {
+	s := Secret{Profile: "prod"}
+	if _, err := os.Move(run, s, "s"); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(ranArgs, []string{"store", "--label=hqdb/prod", "service", "hqdb", "profile", "prod"}) || ranStdin != "s" {
 		t.Errorf("Move ran %v with stdin %q, want the secret over stdin", ranArgs, ranStdin)
 	}
-	if err := os.Verify(run, "prod", "s"); err != nil {
+	if err := os.Verify(run, s, "s"); err != nil {
 		t.Errorf("Verify = %v", err)
 	}
 }
 
-// TestStoresWindowsHasNoStore pins the decision in ADR-0009: hqdb does
-// not read the Windows Credential Manager, because a binary that pulls a
-// stored password out of the OS store and prints it is what an antivirus
-// treats as an infostealer, and it writes no env file there either,
-// because nothing on Windows sources one.
-func TestStoresWindowsHasNoStore(t *testing.T) {
-	for _, s := range stores("windows", "") {
+// TestStoresWindowsHasTheFileOnly pins the decision in ADR-0009: hqdb
+// does not read the Windows Credential Manager, because a binary that
+// pulls a stored password out of the OS store and prints it is what an
+// antivirus treats as an infostealer, and pass is out because a
+// ${cmd:...} there runs through cmd /C. The secrets file needs neither,
+// so it is the one store Windows gets.
+func TestStoresWindowsHasTheFileOnly(t *testing.T) {
+	var ids []string
+	for _, s := range stores("windows") {
 		if s.Available {
-			t.Errorf("store %q must not be offered on Windows", s.ID)
+			ids = append(ids, s.ID)
+			continue
 		}
 		switch s.ID {
 		case "keychain", "secret-service":
 			t.Errorf("store %q must not exist on Windows", s.ID)
 		}
 	}
+	if !reflect.DeepEqual(ids, []string{"file"}) {
+		t.Errorf("available stores on Windows = %v, want the secrets file alone", ids)
+	}
 	if s, ok := osStore("windows"); ok {
 		t.Fatalf("osStore(%q) = %q, want no store", "windows", s.ID)
 	}
-	// The POSIX platforms keep the env store, and pass wherever it is
-	// installed.
+	// A POSIX platform always offers the secrets file too, beside its own
+	// store and pass when installed.
 	for _, goos := range []string{"linux", "darwin"} {
-		for _, s := range stores(goos, "") {
-			if s.ID == "env" && !s.Available {
-				t.Errorf("stores(%q) must offer the env store", goos)
+		found := false
+		for _, s := range stores(goos) {
+			if s.ID == "file" && s.Available {
+				found = true
 			}
 		}
+		if !found {
+			t.Errorf("stores(%q) must offer the secrets file", goos)
+		}
+	}
+}
+
+func TestFindMissing(t *testing.T) {
+	const text = `[profiles.prod]
+adapter = "postgres"
+password = "${file:PROD_PASSWORD}"
+
+[profiles.shared]
+adapter = "postgres"
+password = "${file:PROD_PASSWORD}"
+
+[profiles.odbc]
+adapter = "odbc"
+conn_str = ["Server=h,1433;", "Pwd=${file:ODBC_PASSWORD};"]
+
+[profiles.done]
+adapter = "redis"
+`
+	cfg, path := loadFrom(t, text)
+	if err := SaveFile(SecretsFile(path), "ODBC_PASSWORD", "there"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := FindMissing(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Missing{
+		{Profile: "prod", Key: "PROD_PASSWORD", File: path},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("FindMissing = %+v, want %+v (a key two profiles name is asked once)", got, want)
+	}
+}
+
+func TestWriteSavesMissingValues(t *testing.T) {
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "hqdb.toml")
+	results := Write([]Filled{
+		{Missing: Missing{Profile: "prod", Key: "PROD_PASSWORD", File: configFile}, Value: "pw"},
+		{Missing: Missing{Profile: "other", Key: "OTHER_PASSWORD", File: configFile}, Value: ""},
+	})
+	if len(results) != 2 {
+		t.Fatalf("Write = %+v, want two results", results)
+	}
+	if !results[0].Ok || results[0].Kind != KindFile || results[0].Reference != "${file:PROD_PASSWORD}" {
+		t.Errorf("first result = %+v", results[0])
+	}
+	if results[1].Ok || results[1].Err == nil {
+		t.Errorf("an empty value must fail: %+v", results[1])
+	}
+	value, _, found, err := secrets.Lookup([]string{SecretsFile(configFile)}, "PROD_PASSWORD")
+	if err != nil || !found || value != "pw" {
+		t.Errorf("secrets file = %q, %v, %v; want pw", value, found, err)
 	}
 }
 
@@ -452,18 +567,17 @@ password = "keep-me"
 	if prod == nil {
 		t.Fatalf("Find = %+v, want prod", found)
 	}
-	envFile := filepath.Join(t.TempDir(), "env.sh")
-	var env Store
-	for _, s := range Stores(envFile) {
-		if s.ID == "env" {
-			env = s
+	var file Store
+	for _, s := range Stores() {
+		if s.ID == "file" {
+			file = s
 		}
 	}
-	results := Apply([]Item{{Secret: *prod, Store: env}}, nil)
+	results := Apply([]Item{{Secret: *prod, Store: file}}, nil)
 	if len(results) != 1 || !results[0].Ok {
 		t.Fatalf("Apply = %+v", results)
 	}
-	if results[0].Reference != "${env:HQDB_PROD_PASSWORD}" {
+	if results[0].Reference != "${file:PROD_PASSWORD}" {
 		t.Errorf("reference = %q", results[0].Reference)
 	}
 	after, err := config.FileDoc(path)
@@ -471,12 +585,19 @@ password = "keep-me"
 		t.Fatal(err)
 	}
 	p := after["profiles"].(map[string]any)["prod"].(map[string]any)
-	if p["password"] != "${env:HQDB_PROD_PASSWORD}" {
+	if p["password"] != "${file:PROD_PASSWORD}" {
 		t.Errorf("prod password = %v", p["password"])
 	}
 	keep := after["profiles"].(map[string]any)["keep"].(map[string]any)
 	if keep["password"] != "keep-me" {
 		t.Errorf("keep password = %v, want untouched", keep["password"])
+	}
+	secretsPath := SecretsFile(path)
+	if _, _, found, err := secrets.Lookup([]string{secretsPath}, "PROD_PASSWORD"); err != nil || !found {
+		t.Errorf("the secrets file does not carry the value: %v, %v", found, err)
+	}
+	if keepKeys, err := Keys(secretsPath); err != nil || !reflect.DeepEqual(keepKeys, []string{"PROD_PASSWORD"}) {
+		t.Errorf("secrets keys = %v, %v; want PROD_PASSWORD alone", keepKeys, err)
 	}
 }
 
@@ -486,7 +607,7 @@ password = "literal"
 `
 	_, path := loadFrom(t, text)
 	var pass Store
-	for _, s := range Stores("") {
+	for _, s := range Stores() {
 		if s.ID == "pass" {
 			pass = s
 		}

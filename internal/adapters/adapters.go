@@ -92,7 +92,11 @@ func Open(p map[string]any) (DB, error) {
 // expansion, so a reference may fill any string option and the expanded
 // value is still checked.
 func resolved(ctx context.Context, p map[string]any) (map[string]any, string, error) {
-	q, err := secrets.Resolve(ctx, p)
+	files, err := config.SecretFiles()
+	if err != nil {
+		return nil, "", err
+	}
+	q, err := secrets.Resolve(ctx, p, files)
 	if err != nil {
 		return nil, "", err
 	}

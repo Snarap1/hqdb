@@ -1,12 +1,35 @@
 package adapters
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/Snarap1/hqdb/internal/config"
 )
+
+// secretsFor isolates config discovery in a temp HOME and returns the
+// path of the secrets file beside the config.
+func secretsFor(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	cfgPath := filepath.Join(dir, "hqdb.toml")
+	if err := os.WriteFile(cfgPath, []byte("[profiles.p]\nadapter = \"postgres\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HQDB_CONFIG", cfgPath)
+	path := filepath.Join(dir, config.SecretFileName)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func TestParseODBC(t *testing.T) {
 	cases := []struct {
@@ -208,11 +231,19 @@ func TestOpenResolvesSecretReferences(t *testing.T) {
 	// A broken reference fails Open before any dial, so the wiring of
 	// secrets.Resolve into the public entries is observable without a
 	// driver or network.
+	path := secretsFor(t, "PW = \"pw\"\n")
 	_, err := Open(map[string]any{"adapter": "postgres", "host": "127.0.0.1",
-		"password": "${env:HQDB_ADAPTERS_TEST_MISSING}"})
-	want := `secret reference ${env:HQDB_ADAPTERS_TEST_MISSING}: environment variable "HQDB_ADAPTERS_TEST_MISSING" is not set`
+		"password": "${file:MISSING}"})
+	want := "secret reference ${file:MISSING}: MISSING is not set in " + path + "; run hqdb setup or add the key"
 	if err == nil || err.Error() != want {
 		t.Errorf("Open = %v, want %q", err, want)
+	}
+	// The key the file carries resolves, so the failure moves past the
+	// reference to the connection itself.
+	_, err = Open(map[string]any{"adapter": "postgres", "host": "127.0.0.1", "port": int64(1),
+		"password": "${file:PW}"})
+	if err != nil && strings.Contains(err.Error(), "secret reference") {
+		t.Errorf("a resolvable reference still failed: %v", err)
 	}
 }
 

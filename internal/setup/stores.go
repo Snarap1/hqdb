@@ -2,11 +2,13 @@ package setup
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/Snarap1/hqdb/internal/config"
+	"github.com/Snarap1/hqdb/internal/secrets"
 )
 
 // Runner runs one external command and returns its standard output:
@@ -45,17 +47,17 @@ type Store struct {
 	// Reference returns the option value the Profile gets: the form that
 	// reads the secret back where a connection is opened.
 	Reference func(profile string) string
-	// Move stores secret under profile and returns notes for the user:
+	// Move stores secret for one Profile and returns notes for the user:
 	// wiring the store needs outside hqdb (empty for none).
-	Move func(run Runner, profile, secret string) ([]string, error)
+	Move func(run Runner, s Secret, secret string) ([]string, error)
 	// Verify reads the secret back and compares, proving the store and
 	// the reference work before the config is touched. nil when there is
-	// nothing to verify through the store (the env file).
-	Verify func(run Runner, profile, secret string) error
+	// nothing to verify through the store.
+	Verify func(run Runner, s Secret, secret string) error
 }
 
-// envName is the variable the env store writes for a Profile.
-func envName(profile string) string {
+// KeyName is the secrets file key the wizard writes for a Profile.
+func KeyName(profile string) string {
 	var b strings.Builder
 	for _, r := range strings.ToUpper(profile) {
 		switch {
@@ -65,27 +67,31 @@ func envName(profile string) string {
 			b.WriteRune('_')
 		}
 	}
-	return "HQDB_" + b.String() + "_PASSWORD"
+	return b.String() + "_PASSWORD"
+}
+
+// SecretsFile is the secrets file that belongs to the config file
+// contributing one Profile: the same directory, config.SecretFileName.
+func SecretsFile(configFile string) string {
+	return filepath.Join(filepath.Dir(configFile), config.SecretFileName)
 }
 
 // Stores returns every store in the order the wizard offers them: the
-// platform's own first (ADR-0009), then pass, then the env file.
-// envFile is where the env store writes; "" means the default beside the
-// user config. The list still carries unavailable stores - a caller asks
-// Available which ones the wizard can show.
-func Stores(envFile string) []Store {
-	return stores(runtime.GOOS, envFile)
+// platform's own first (ADR-0009), then pass, then the secrets file. The
+// list still carries unavailable stores - a caller asks Available which
+// ones the wizard can show.
+func Stores() []Store {
+	return stores(runtime.GOOS)
 }
 
 // stores is Stores with the platform passed in, so every platform's
 // answer is a test on every platform.
-func stores(goos, envFile string) []Store {
+func stores(goos string) []Store {
 	var list []Store
 	if s, ok := osStore(goos); ok {
 		list = append(list, s)
 	}
-	list = append(list, passStore(goos), envStore(goos, envFile))
-	return list
+	return append(list, passStore(goos), fileStore())
 }
 
 // Available returns the stores the wizard can offer here.
@@ -99,19 +105,9 @@ func Available(stores []Store) []Store {
 	return out
 }
 
-// DefaultEnvFile is where the env store writes by default: env.sh beside
-// the hqdb config directory.
-func DefaultEnvFile() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "hqdb", "env.sh"), nil
-}
-
 // osStore is the platform's own credential store, written through its
-// CLI (ADR-0009). goos is a parameter, not runtime.GOOS, so the
-// Windows answer below is a test on every platform.
+// CLI (ADR-0009). goos is a parameter, not runtime.GOOS, so the Windows
+// answer below is a test on every platform.
 func osStore(goos string) (Store, bool) {
 	switch goos {
 	case "windows":
@@ -120,7 +116,7 @@ func osStore(goos string) (Store, bool) {
 		// Credential Manager call - and a binary that pulls a stored
 		// password out and prints it is what an infostealer looks like
 		// to an antivirus, a store reviewer, and an endpoint agent.
-		// Windows gets only pass, and only when its own CLI is there.
+		// Windows gets the secrets file instead, which needs no CLI.
 		return Store{}, false
 	case "darwin":
 		return Store{
@@ -130,17 +126,17 @@ func osStore(goos string) (Store, bool) {
 			Reference: func(profile string) string {
 				return fmt.Sprintf("${cmd:security find-generic-password -s hqdb -a %s -w}", profile)
 			},
-			Move: func(run Runner, profile, secret string) ([]string, error) {
+			Move: func(run Runner, s Secret, secret string) ([]string, error) {
 				if _, err := run("security", []string{
-					"add-generic-password", "-s", "hqdb", "-a", profile, "-w", secret, "-U",
+					"add-generic-password", "-s", "hqdb", "-a", s.Profile, "-w", secret, "-U",
 				}, ""); err != nil {
 					return nil, err
 				}
 				return nil, nil
 			},
-			Verify: func(run Runner, profile, secret string) error {
+			Verify: func(run Runner, s Secret, secret string) error {
 				got, err := run("security", []string{
-					"find-generic-password", "-s", "hqdb", "-a", profile, "-w",
+					"find-generic-password", "-s", "hqdb", "-a", s.Profile, "-w",
 				}, "")
 				if err != nil {
 					return err
@@ -156,17 +152,17 @@ func osStore(goos string) (Store, bool) {
 			Reference: func(profile string) string {
 				return fmt.Sprintf("${cmd:secret-tool lookup service hqdb profile %s}", profile)
 			},
-			Move: func(run Runner, profile, secret string) ([]string, error) {
+			Move: func(run Runner, s Secret, secret string) ([]string, error) {
 				if _, err := run("secret-tool", []string{
-					"store", "--label=hqdb/" + profile, "service", "hqdb", "profile", profile,
+					"store", "--label=hqdb/" + s.Profile, "service", "hqdb", "profile", s.Profile,
 				}, secret); err != nil {
 					return nil, err
 				}
 				return nil, nil
 			},
-			Verify: func(run Runner, profile, secret string) error {
+			Verify: func(run Runner, s Secret, secret string) error {
 				got, err := run("secret-tool", []string{
-					"lookup", "service", "hqdb", "profile", profile,
+					"lookup", "service", "hqdb", "profile", s.Profile,
 				}, "")
 				if err != nil {
 					return err
@@ -190,16 +186,16 @@ func passStore(goos string) Store {
 		Reference: func(profile string) string {
 			return "${cmd:pass show hqdb/" + profile + "}"
 		},
-		Move: func(run Runner, profile, secret string) ([]string, error) {
+		Move: func(run Runner, s Secret, secret string) ([]string, error) {
 			// insert -m reads the secret from stdin, so it never appears
 			// in a command line or a process listing.
-			if _, err := run("pass", []string{"insert", "-m", "-f", "hqdb/" + profile}, secret+"\n"); err != nil {
+			if _, err := run("pass", []string{"insert", "-m", "-f", "hqdb/" + s.Profile}, secret+"\n"); err != nil {
 				return nil, err
 			}
 			return nil, nil
 		},
-		Verify: func(run Runner, profile, secret string) error {
-			got, err := run("pass", []string{"show", "hqdb/" + profile}, "")
+		Verify: func(run Runner, s Secret, secret string) error {
+			got, err := run("pass", []string{"show", "hqdb/" + s.Profile}, "")
 			if err != nil {
 				return err
 			}
@@ -208,55 +204,39 @@ func passStore(goos string) Store {
 	}
 }
 
-// envStore writes the secret to a shell file the user wires up: hqdb
-// cannot export a variable into the shell that launched it. It exists
-// for the POSIX shells that source such a file, so Windows is left out:
-// there is nothing on Windows to source it, and moving the secret into
-// an unread plaintext file would only put it somewhere the config no
-// longer points at (ADR-0009).
-func envStore(goos, envFile string) Store {
+// fileStore writes the secret into the hqdb.secrets.toml beside the
+// config file that contributes the Profile, and the config gets a
+// ${file:KEY} reference. It is the one store available on every platform:
+// no CLI, no shell, no keyring session, so Windows gets it too (ADR-0009).
+// The file is plain text mode 0600, untracked, so the config itself stays
+// shareable.
+func fileStore() Store {
 	return Store{
-		ID:        "env",
-		Title:     "environment variable file",
-		Available: goos != "windows",
+		ID:        "file",
+		Title:     "secrets file beside the config (hqdb.secrets.toml)",
+		Available: true,
 		Reference: func(profile string) string {
-			return "${env:" + envName(profile) + "}"
+			return "${file:" + KeyName(profile) + "}"
 		},
-		Move: func(_ Runner, profile, secret string) ([]string, error) {
-			if envFile == "" {
-				var err error
-				envFile, err = DefaultEnvFile()
-				if err != nil {
-					return nil, err
-				}
-			}
-			if err := os.MkdirAll(filepath.Dir(envFile), 0o700); err != nil {
+		Move: func(_ Runner, s Secret, secret string) ([]string, error) {
+			path := SecretsFile(s.File)
+			if err := SaveFile(path, KeyName(s.Profile), secret); err != nil {
 				return nil, err
 			}
-			// Append, so one env.sh serves every Profile; a moved value
-			// is dropped first so re-running setup updates, not doubles.
-			name := envName(profile)
-			var kept []string
-			if data, err := os.ReadFile(envFile); err == nil {
-				for _, line := range strings.Split(string(data), "\n") {
-					if !strings.HasPrefix(line, "export "+name+"=") {
-						kept = append(kept, line)
-					}
-				}
-			}
-			kept = append(kept, "export "+name+"="+shellQuote(secret))
-			if err := os.WriteFile(envFile, []byte(strings.Join(kept, "\n")+"\n"), 0o600); err != nil {
-				return nil, err
-			}
-			return []string{"source " + envFile + " in the shell profile, or copy its variables into the MCP client's env map"}, nil
+			return []string{"keep " + filepath.Base(path) + " out of version control, for example in .gitignore"}, nil
 		},
-		Verify: nil,
+		Verify: func(_ Runner, s Secret, secret string) error {
+			path := SecretsFile(s.File)
+			got, _, found, err := secrets.Lookup([]string{path}, KeyName(s.Profile))
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("%s does not carry %s", path, KeyName(s.Profile))
+			}
+			return sameSecret(got, secret)
+		},
 	}
-}
-
-// shellQuote single-quotes s for a POSIX shell, escaping the quotes.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // sameSecret compares a store's read-back with the secret, trimming the

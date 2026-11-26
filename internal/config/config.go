@@ -87,6 +87,41 @@ func FilePaths() ([]string, error) {
 	return findConfigFiles()
 }
 
+// SecretFileName is the file beside a config file that holds the values
+// ${file:KEY} references name. A team commits the config and keeps this
+// file out of version control, so every member can share the Profiles
+// while storing their own credentials.
+const SecretFileName = "hqdb.secrets.toml"
+
+// SecretFiles returns the secrets files hqdb reads, highest priority
+// first: one beside every discovered config file, in the reverse of the
+// merge order, then the one in the user config directory. hqdb setup
+// writes the file beside the config file that contributes a Profile, so
+// a project's own file always comes first for a project's Profiles.
+func SecretFiles() ([]string, error) {
+	paths, err := findConfigFiles()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	seen := make(map[string]bool, len(paths)+1)
+	add := func(dir string) {
+		p := filepath.Join(dir, SecretFileName)
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	for i := len(paths) - 1; i >= 0; i-- {
+		add(filepath.Dir(paths[i]))
+	}
+	if dir, err := os.UserConfigDir(); err == nil {
+		add(filepath.Join(dir, "hqdb"))
+	}
+	return out, nil
+}
+
 // FileDoc parses one config file the way Load does: a pyproject.toml
 // contributes only its [tool.hqdb] section.
 func FileDoc(path string) (map[string]any, error) {
