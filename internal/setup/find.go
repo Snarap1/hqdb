@@ -1,13 +1,10 @@
-// Package setup moves literal Profile credentials into a secret store
-// and rewrites the config to read them back through a ${cmd:...} or
-// ${env:...} reference (ADR-0008). The stores are the platform's own,
-// written through its CLI (ADR-0009): the Secret Service through
-// secret-tool on Linux, the macOS Keychain through security; pass and the
-// env file are offered where the shell can run or source them, so Windows
-// gets neither of hqdb's own, and reading its Credential Manager is not
-// something hqdb does.
-// "hqdb setup" is the wizard over this package; every step
-// is a plain function so agents can drive it too.
+// Package setup moves literal Profile credentials into the secrets file
+// beside the config and rewrites the config to read them back through a
+// ${file:KEY} reference (ADR-0008, ADR-0009). It also finds the
+// ${file:KEY} references a shared config carries with no value behind
+// them, so a teammate who cloned the config can fill their own file.
+// "hqdb setup" is the wizard over this package; every step is a plain
+// function so agents can drive it too.
 package setup
 
 import (
@@ -47,8 +44,9 @@ type Secret struct {
 }
 
 // Find returns every literal credential in cfg, Profile names in sorted
-// order. A value that already carries a ${file:KEY} or ${cmd:...}
-// reference is not reported: it is secured by its own definition.
+// order. A value that already carries a reference - a ${file:KEY}, or a
+// removed form hqdb refuses - is not reported: it is not a literal
+// credential, and hqdb check says what is wrong with it.
 func Find(cfg *config.Config) ([]Secret, error) {
 	contrib, err := contributingFiles()
 	if err != nil {

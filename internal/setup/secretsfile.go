@@ -5,9 +5,40 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	toml "github.com/pelletier/go-toml/v2"
+
+	"github.com/Snarap1/hqdb/internal/config"
 )
+
+// SecretsFile is the secrets file that belongs to the config file
+// contributing one Profile: the same directory, config.SecretFileName.
+func SecretsFile(configFile string) string {
+	return filepath.Join(filepath.Dir(configFile), config.SecretFileName)
+}
+
+// KeyName is the secrets file key the wizard writes for a Profile: the
+// Profile name itself. Names are unique in the merged config, so two
+// Profiles can never share a key, and `${file:pg-dev}` says which Profile
+// the value belongs to without a suffix to remember. A name a
+// ${file:...} reference cannot carry (one holding "}") falls back to the
+// upper-cased form with everything outside [A-Z0-9] replaced by "_".
+func KeyName(profile string) string {
+	if profile != "" && !strings.Contains(profile, "}") {
+		return profile
+	}
+	var b strings.Builder
+	for _, r := range strings.ToUpper(profile) {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('_')
+		}
+	}
+	return b.String()
+}
 
 // SaveFile sets key to value in the secrets file at path, creating the
 // file and its directory when they are missing. hqdb owns this file, so
@@ -61,8 +92,8 @@ func VerifyFile(path, key, value string) error {
 	return nil
 }
 
-// Keys returns the keys a secrets file sets, sorted. The wizard uses it to
-// tell a file it can extend from one it must not touch.
+// Keys returns the keys a secrets file sets, sorted, so a caller can see
+// what the file already carries before adding one.
 func Keys(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

@@ -48,7 +48,6 @@ Keep a real-credential config out of version control; a committed example should
 Instead of the secret itself, any string option may carry a reference to where the secret lives ([ADR-0008](adr/0008-secret-references.md)):
 
 - `${file:KEY}` is the value of `KEY` in the nearest `hqdb.secrets.toml`, a file beside a config file that stays out of version control.
-- `${cmd:command}` is the standard output of `command`, run through the shell, trailing newlines trimmed.
 
 ```toml
 [profiles.prod]
@@ -56,19 +55,14 @@ adapter = "postgres"
 host = "db.internal"
 user = "app"
 password = "${file:prod}"                   # hqdb.secrets.toml, the shared-config form
-# password = "${cmd:pass show db/prod}"          # pass, gopass
-# password = "${cmd:op read op://team/prod/db/password}"   # 1Password
-# password = "${cmd:vault kv get -field=password secret/prod/db}"   # HashiCorp Vault
-# password = "${cmd:security find-generic-password -s hqdb -a prod -w}"   # macOS Keychain
-# password = "${cmd:secret-tool lookup service hqdb profile prod}"   # Linux Secret Service
 ```
 
-The forms expand inside a longer value too, so they work in both `conn_str` forms (section 4).
-Anything that matches neither form is literal text, so a literal password keeps working.
+The reference expands inside a longer value too, so it works in both `conn_str` forms (section 4).
+Anything that matches no form is literal text, so a literal password keeps working.
 References are expanded only where a connection is opened; the rest of the program sees the file as written.
-A command's output is reused for five minutes, so a `pass` call does not run on every call for adapters whose connections reopen after statements (mysql, clickhouse native, redis).
-`hqdb check` verifies the references without running any command: every `${file:KEY}` must resolve in a local secrets file, and `--probe` executes `${cmd:...}` for real.
-The old `${env:NAME}` form is gone and is now an error, not a literal, so a config written for it cannot quietly send `"${env:NAME}"` as the password.
+`hqdb check` verifies them without connecting: every `${file:KEY}` must resolve in a local secrets file.
+The older `${env:NAME}` and `${cmd:command}` forms are gone and are errors, not literals, so a config written for them cannot quietly send `"${cmd:pass show db}"` as the password.
+A value that lives in a secret manager is copied into the secrets file once, with the manager's own CLI ([ADR-0008](adr/0008-secret-references.md), [ADR-0009](adr/0009-hqdb-setup.md)).
 
 ### Sharing a config with a team (the secrets file)
 
@@ -93,37 +87,24 @@ hqdb.secrets.toml
 A teammate who just cloned the repository runs `hqdb setup`: the config already carries the references, so the wizard asks for each missing value with a masked prompt and writes it into their own file ([ADR-0009](adr/0009-hqdb-setup.md)).
 Nothing else changes, and the shared config stays the same for everyone.
 
-### Moving credentials into a store (`hqdb setup`)
+### Moving credentials into the secrets file (`hqdb setup`)
 
 `hqdb setup` does the move automatically ([ADR-0009](adr/0009-hqdb-setup.md)).
-It lists every literal credential - the `password` key, a password inside a `conn_str` URL, a `Pwd=` value in an ODBC conn_str, but not an empty one - and moves the chosen ones into a store, writing the store through its own CLI:
+It lists every literal credential - the `password` key, a password inside a `conn_str` URL, a `Pwd=` value in an ODBC conn_str, but not an empty one - and for each chosen one it writes the value into `hqdb.secrets.toml` beside the config file that contributes the Profile, reads it back to prove the write, and only then rewrites that config line to `${file:<profile>}`.
+The wizard never prints a secret, and rewrites only the line that carried the credential: comments, ordering, and every other value stay as you wrote them.
+The secrets file is written whole (other keys survive, comments do not), atomically and mode 0600, under a header line that says not to commit it.
 
-- Linux: the Secret Service through `secret-tool` (the secret goes over stdin).
-- macOS: the Keychain through the built-in `security`.
-- Linux and macOS: `pass` (the secret over stdin), when its CLI is installed.
-- Every platform, including Windows: the secrets file, `hqdb.secrets.toml` beside the config, mode 0600.
+The secrets file is the only store hqdb has, on every platform including Windows.
+With the `${cmd:...}` form gone there is no way to read a keyring entry, and a native read of the OS store would mean cgo or per-OS code against a single binary - and on Windows a binary that pulls a stored password out of the Credential Manager and prints it is what an antivirus, a store reviewer, and an endpoint agent treat as an infostealer ([ADR-0009](adr/0009-hqdb-setup.md)).
+A credential that already lives in a manager (`pass`, 1Password, Vault, KeePassXC, a keyring) is copied in once with that manager's own CLI:
 
-The wizard never prints a secret, proves every store by reading the value back before the config is touched, and rewrites only the line that carried the credential: comments, ordering, and every other value stay as you wrote them.
-The secrets file is written whole (other keys survive, comments do not), atomically and mode 0600.
-
-Windows gets the secrets file and nothing else.
-No Windows CLI returns a stored password (`cmdkey` writes and lists, nothing reads), so the missing piece would be hqdb reading the Credential Manager itself - and a binary that pulls a stored password out and prints it is exactly what an antivirus, a store reviewer, and an endpoint agent treat as an infostealer ([ADR-0009](adr/0009-hqdb-setup.md)).
-`pass` is left out there too: it is a bash script, and on Windows hqdb runs `${cmd:...}` through `cmd /C`, which executes only a native program or a `.bat`/`.cmd`.
-So a Windows secret lives either in `hqdb.secrets.toml` or behind a manager whose CLI is a real `.exe`:
-
-```toml
-password = "${cmd:op read op://team/prod/db/password}"        # 1Password CLI
-password = "${cmd:gopass show -o hqdb/prod}"                   # gopass: pass-compatible, native exe
-password = "${cmd:vault kv get -field=password secret/prod/db}"   # HashiCorp Vault
-# password = "${cmd:keepassxc-cli show -s -a Password C:\\secrets\\main.kdbx \"prod/db\"}"   # KeePassXC
+```sh
+pass show hqdb/prod          # read it out, then write the value into hqdb.secrets.toml
+op read op://team/prod/db/password
+vault kv get -field=password secret/prod/db
 ```
 
-A `${cmd:...}` runs when a connection is opened, and a command that waits on a prompt - an unlocked manager, a master password asked on the terminal - fails after 30 seconds instead of hanging the call.
-
-Two caveats the wizard cannot remove.
-`security add-generic-password -w` takes the password on its command line, where other processes of the same user can see it while the command runs; the stores that take the secret over stdin (`secret-tool`, `pass`, the secrets file) do not.
-And an OS keyring needs its session unlocked: over SSH without a desktop, `secret-tool` fails and the probe says so, in which case the secrets file is the better store.
-The secrets file is plain text mode 0600: it keeps the credential out of the shared config, not out of reach of a process running as the same user.
+The caveat the wizard cannot remove: the secrets file is plain text mode 0600, so it keeps the credential out of the shared config, not out of reach of a process running as the same user.
 
 ## 2. The file shape
 
@@ -539,9 +520,8 @@ Masking is defense in depth, not a security boundary: keep a database login with
 | `secret reference ${file:KEY}: KEY is not set in <path>; run hqdb setup or add the key` | the secrets file beside the config has no such key; run `hqdb setup` to type it, or add the line by hand |
 | `secret reference ${file:KEY}: no secrets file found; looked at ...` | no `hqdb.secrets.toml` where hqdb looks; run `hqdb setup` or check where the config is |
 | `secret reference ${file:KEY}: KEY in <path> is empty` | the key exists with an empty value; fill it in or rerun `hqdb setup` |
-| `secret reference ${env:...}: the ${env:...} form is no longer supported` | an old config; replace it with `${file:KEY}` or `${cmd:command}` |
-| `secret reference ${cmd:...}: command failed: ...` | the secret manager command failed; the first stderr line says why (locked keyring, wrong entry, expired session) |
-| `secret reference ${cmd:...}: command timed out after 30s` | the command waits on a prompt; unlock the keyring or the agent session |
+| `secret reference ${env:...}: the ${env:...} form is no longer supported` | an old config; replace it with `${file:KEY}` |
+| `secret reference ${cmd:...}: the ${cmd:...} form is no longer supported` | an old config; read the value out with that command once and write it into `hqdb.secrets.toml` as `${file:KEY}` |
 | `config file could not be found at specified path: <path>` | `HQDB_CONFIG` points at a file that does not exist |
 | a profile from `~/.config` is missing | a higher-priority `profiles` table replaced the whole map |
 | `list_profiles` is empty | the client launched the server from an unexpected working directory, or no candidate file has profiles |

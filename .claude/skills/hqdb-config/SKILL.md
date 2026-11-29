@@ -14,10 +14,10 @@ Read it before writing anything; this file only carries the workflow.
 ## Workflow
 
 1. Gather the connection facts: adapter, host, port, user, password, database, TLS or encryption requirement, and for redis the key separator convention.
-   Ask where the password should live: in the file, in the local secrets file, or in a secret manager (`pass`, 1Password, vault, the OS keychain).
-   A password written in the file keeps working, but a committed or shared config should reference it instead (`${file:KEY}`, `${cmd:command}`); see Credentials in section 1 of the guide.
+   Ask where the password should live: in the file, or in the local secrets file (a value kept in a manager is copied in from there).
+   A password written in the file keeps working, but a committed or shared config should reference it instead (`${file:KEY}`); see Credentials in section 1 of the guide.
    For a shared config, write `${file:KEY}` references and tell the user to gitignore `hqdb.secrets.toml`; `hqdb setup` then asks for each missing value and writes it into that file.
-   When the config already carries literals, `hqdb setup` moves them into a store automatically (the platform keyring through its own CLI, `pass`, or the secrets file) - offer it before writing placeholders by hand.
+   When the config already carries literals, `hqdb setup` moves them into the secrets file automatically - offer it before writing placeholders by hand.
 2. Ask who the config is for and set `access` per profile: omit it (read-only) unless the user wants writes on that profile, then `access = "read-write"`.
    Never make a production profile read-write unless the user says so explicitly.
 3. Pick the file. `~/.config/hqdb/config.toml` for personal machine-wide profiles, a project-local `hqdb.toml` for repo-scoped ones.
@@ -43,10 +43,10 @@ It prints one line per profile (adapter, access, `ok` or `FAIL` with the error) 
 3. Every key inside a profile must be valid for that adapter; `access` is valid for all of them and takes only `read-only` or `read-write`, and `mask` is valid for all of them and takes a boolean.
 4. Merge is top-level key replacement, not deep merge.
 5. `pyproject.toml` contributes only its `[tool.hqdb]` section.
-6. Passwords may live in the file in plain text, or behind a `${file:KEY}` or `${cmd:command}` reference that hqdb expands where a connection is opened.
+6. Passwords may live in the file in plain text, or behind a `${file:KEY}` reference that hqdb expands where a connection is opened.
    Never echo a resolved password into a committed config, a log, or a chat message.
-   `hqdb check` verifies references without running commands: every `${file:KEY}` must resolve in a local `hqdb.secrets.toml`, and `--probe` executes `${cmd:...}` for real.
-   The `${env:...}` form no longer exists and is refused as an error.
+   `hqdb check` verifies references without connecting: every `${file:KEY}` must resolve in a local `hqdb.secrets.toml`.
+   The `${env:...}` and `${cmd:...}` forms no longer exist and are refused as errors.
 
 ## Masking
 

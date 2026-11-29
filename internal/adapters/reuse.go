@@ -24,7 +24,7 @@ import (
 // tells the caller whether it may reuse the connection after a statement
 // it did not write itself.
 func OpenReusable(ctx context.Context, p map[string]any, database string) (DB, error) {
-	q, adapter, err := resolved(ctx, p)
+	q, adapter, err := resolved(p)
 	if err != nil {
 		return nil, err
 	}

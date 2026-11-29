@@ -91,9 +91,9 @@ func checkProfile(ctx context.Context, cfg *config.Config, name string, probe bo
 	if _, err := config.Validate(p); err != nil {
 		return adapter, "-", err
 	}
-	// Secret references are checked without running any command: a
-	// ${file:KEY} must resolve in a local secrets file, and a ${cmd:...}
-	// reference is executed only by the real probe below.
+	// Secret references are checked without connecting: a ${file:KEY}
+	// must resolve in a local secrets file, and the removed ${env:...} and
+	// ${cmd:...} forms are refused.
 	files, err := config.SecretFiles()
 	if err != nil {
 		return adapter, "-", err

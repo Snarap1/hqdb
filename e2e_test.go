@@ -46,9 +46,9 @@ func startE2E(t *testing.T) *e2eSession {
 	}
 	// pg-rw and mongo-rw are pg-dev and mongo-dev with read-write access:
 	// the same databases, unscreened.
-	// pg-file and pg-cmd are pg-dev with the password behind a secret
-	// reference (ADR-0008): the same database, resolved at open time. The
-	// secrets file below carries the value for pg-file.
+	// pg-file is pg-dev with the password behind a ${file:KEY} reference
+	// (ADR-0008): the same database, resolved at open time from the
+	// secrets file below.
 	cfg = append(cfg, []byte(`
 [profiles.pg-file]
 adapter = "postgres"
@@ -56,14 +56,6 @@ host = "127.0.0.1"
 port = 55432
 user = "hq"
 password = "${file:pg-file}"
-dbname = "hqdb"
-
-[profiles.pg-cmd]
-adapter = "postgres"
-host = "127.0.0.1"
-port = 55432
-user = "hq"
-password = "${cmd:echo hq}"
 dbname = "hqdb"
 
 [profiles.pg-rw]
@@ -863,14 +855,11 @@ func TestE2EGetDDLUnsupportedAdapters(t *testing.T) {
 	}
 }
 
-// TestE2ESecretReferences connects through both reference forms, so the
-// expansion is proven end to end: a password from the secrets file beside
-// the config (the form a team shares) and one from a command (the form a
-// secret manager fills).
+// TestE2ESecretReferences connects through a ${file:KEY} reference, so the
+// expansion is proven end to end: the password comes from the secrets file
+// beside the config, which is the form a team shares.
 func TestE2ESecretReferences(t *testing.T) {
 	s := startE2E(t)
-	for _, profile := range []string{"pg-file", "pg-cmd"} {
-		var out server.RunQueryOut
-		s.ok("run_query", map[string]any{"profile": profile, "sql": "SELECT 1"}, &out)
-	}
+	var out server.RunQueryOut
+	s.ok("run_query", map[string]any{"profile": "pg-file", "sql": "SELECT 1"}, &out)
 }

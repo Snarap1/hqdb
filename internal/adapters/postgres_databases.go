@@ -74,7 +74,7 @@ func errNoDiscovery(adapter string) error {
 // Databases returns the Databases a postgres Profile exposes, sorted: every
 // one the login can open (see SQL.Databases). Other adapters are an error.
 func Databases(ctx context.Context, p map[string]any) ([]string, error) {
-	q, adapter, err := resolved(ctx, p)
+	q, adapter, err := resolved(p)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +194,7 @@ func CheckDatabase(requested string, available []string) error {
 // Profile's dbname or one that discovery lists, otherwise the error names
 // the available ones.
 func OpenDatabase(ctx context.Context, p map[string]any, database string) (DB, error) {
-	q, adapter, err := resolved(ctx, p)
+	q, adapter, err := resolved(p)
 	if err != nil {
 		return nil, err
 	}

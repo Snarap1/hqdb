@@ -1,70 +1,36 @@
 // Package secrets resolves secret references in Profile values, so a
 // config file can name where a secret lives instead of holding the secret
-// itself (ADR-0008). Two reference forms are expanded in every string
-// value, including inside a longer value such as a conn_str URL:
+// itself (ADR-0008). One reference form is expanded in every string value,
+// including inside a longer value such as a conn_str URL:
 //
-//   - ${cmd:command}: the standard output of command, run through the
-//     shell, with trailing carriage returns and newlines trimmed. This
-//     reaches every secret manager with a CLI (pass, 1Password, vault,
-//     the OS keychain utilities) without hqdb knowing any of them.
 //   - ${file:KEY}: the value of KEY in a hqdb.secrets.toml beside a config
-//     file (config.SecretFiles). It needs no CLI and no shell, so it works
-//     on every platform, and it lets a team commit the config while each
-//     member keeps the values in their own untracked file.
+//     file (config.SecretFiles). The file needs no CLI, no shell, and no
+//     keyring session, so it behaves the same on every platform, and it
+//     lets a team commit the config while each member keeps the values in
+//     their own untracked file.
 //
-// A string that matches neither form is literal text, so a password
-// written in the file keeps working. The removed ${env:NAME} form is an
-// error rather than a literal: a config written for it must not quietly
-// send "${env:NAME}" as the password.
+// A string that matches no form is literal text, so a password written in
+// the file keeps working. The removed ${env:NAME} and ${cmd:command} forms
+// are errors rather than literals: a config written for them must not
+// quietly send "${cmd:pass show db}" as the password.
 package secrets
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
-	"sync"
-	"time"
 
 	toml "github.com/pelletier/go-toml/v2"
 )
 
 // ref matches one secret reference. The body cannot contain "}", which
-// keeps the form unambiguous inside braced ODBC values.
+// keeps the form unambiguous inside braced ODBC values. The env and cmd
+// branches only exist to refuse them with a message; nothing expands them.
 var ref = regexp.MustCompile(`\$\{(env|cmd|file):([^}]*)\}`)
-
-// cmdTimeout bounds one secret command, so a command waiting on a prompt
-// (an unlocked keyring, an agent asking for a passphrase) fails the call
-// instead of hanging it.
-const cmdTimeout = 30 * time.Second
-
-// cacheTTL is how long a command's output is reused (see cacheEntry).
-const cacheTTL = 5 * time.Minute
-
-var (
-	cacheMu sync.Mutex
-	cache   = map[string]cacheEntry{}
-	// now is the clock, replaced in tests.
-	now = time.Now
-)
-
-// cacheEntry is one command's output. A connection is opened with the
-// Profile's secrets resolved, and the pool already reuses connections
-// (ADR-0006), so the cache only keeps a command from running on every
-// call for adapters whose connections reopen after statements (mysql,
-// clickhouse native, redis); a rotated secret reaches a new connection
-// within the TTL.
-type cacheEntry struct {
-	val string
-	at  time.Time
-}
 
 // Resolve returns a copy of p with every secret reference in its string
 // values expanded: strings, and the string elements of lists (the ODBC
@@ -73,12 +39,12 @@ type cacheEntry struct {
 // is never modified, so the config's raw tables stay comparable (the MCP
 // pool hashes them, ADR-0006). A resolved value is not rescanned, so a
 // secret containing "${" cannot trigger another lookup.
-func Resolve(ctx context.Context, p map[string]any, files []string) (map[string]any, error) {
+func Resolve(p map[string]any, files []string) (map[string]any, error) {
 	q := make(map[string]any, len(p))
 	for k, v := range p {
 		switch t := v.(type) {
 		case string:
-			s, err := Expand(ctx, t, files)
+			s, err := Expand(t, files)
 			if err != nil {
 				return nil, err
 			}
@@ -91,7 +57,7 @@ func Resolve(ctx context.Context, p map[string]any, files []string) (map[string]
 					list[i] = e
 					continue
 				}
-				es, err := Expand(ctx, s, files)
+				es, err := Expand(s, files)
 				if err != nil {
 					return nil, err
 				}
@@ -125,7 +91,7 @@ func FileKeys(s string) []string {
 
 // Expand expands every reference in s, returning s unchanged when it has
 // none. files are the secrets files ${file:KEY} reads.
-func Expand(ctx context.Context, s string, files []string) (string, error) {
+func Expand(s string, files []string) (string, error) {
 	matches := ref.FindAllStringSubmatchIndex(s, -1)
 	if len(matches) == 0 {
 		return s, nil
@@ -141,12 +107,8 @@ func Expand(ctx context.Context, s string, files []string) (string, error) {
 			err error
 		)
 		switch kind {
-		case "env":
-			err = fmt.Errorf("secret reference ${env:%s}: the ${env:...} form is no longer supported; "+
-				"store the value in %s and reference it as ${file:KEY}, or use ${cmd:command}",
-				body, filepath.Base(hintFile(files)))
-		case "cmd":
-			val, err = runCmd(ctx, body)
+		case "env", "cmd":
+			err = removed(kind, body, fs.paths)
 		case "file":
 			val, err = fs.value(body)
 		}
@@ -160,6 +122,14 @@ func Expand(ctx context.Context, s string, files []string) (string, error) {
 	return b.String(), nil
 }
 
+// removed is the error for a form hqdb no longer expands. It names the
+// reference, which holds no secret, and the replacement.
+func removed(kind, body string, files []string) error {
+	return fmt.Errorf("secret reference ${%s:%s}: the ${%s:...} form is no longer supported; "+
+		"store the value in %s and reference it as ${file:KEY}",
+		kind, body, kind, filepath.Base(hintFile(files)))
+}
+
 // hintFile is the secrets file the error messages name: the first one,
 // which is the most specific for the Profiles being opened.
 func hintFile(files []string) string {
@@ -167,75 +137,6 @@ func hintFile(files []string) string {
 		return "hqdb.secrets.toml"
 	}
 	return files[0]
-}
-
-// runCmd resolves one ${cmd:command} reference.
-func runCmd(ctx context.Context, command string) (string, error) {
-	if command == "" {
-		return "", fmt.Errorf("secret reference ${cmd:}: command is empty")
-	}
-	if v, ok := cached(command); ok {
-		return v, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, cmdTimeout)
-	defer cancel()
-	var stdout, stderr bytes.Buffer
-	c := shellCmd(ctx, command)
-	c.Stdout = &stdout
-	c.Stderr = &stderr
-	err := c.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		return "", fmt.Errorf("secret reference ${cmd:%s}: command timed out after %s", command, cmdTimeout)
-	}
-	if err != nil {
-		return "", fmt.Errorf("secret reference ${cmd:%s}: command failed: %v%s",
-			command, err, hint(stderr.String()))
-	}
-	v := strings.TrimRight(stdout.String(), "\r\n")
-	store(command, v)
-	return v, nil
-}
-
-// hint appends the command's first stderr line to a failure, since that is
-// where a secret manager says why it failed.
-func hint(stderr string) string {
-	stderr = strings.TrimSpace(stderr)
-	if stderr == "" {
-		return ""
-	}
-	if i := strings.IndexByte(stderr, '\n'); i >= 0 {
-		stderr = stderr[:i]
-	}
-	const max = 120
-	if len(stderr) > max {
-		stderr = stderr[:max] + "..."
-	}
-	return ": " + stderr
-}
-
-// shellCmd runs command through the system shell, so a reference can use
-// quoting and pipes exactly as its user would type them.
-func shellCmd(ctx context.Context, command string) *exec.Cmd {
-	if runtime.GOOS == "windows" {
-		return exec.CommandContext(ctx, "cmd", "/C", command)
-	}
-	return exec.CommandContext(ctx, "sh", "-c", command)
-}
-
-func cached(command string) (string, bool) {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	e, ok := cache[command]
-	if !ok || now().Sub(e.at) > cacheTTL {
-		return "", false
-	}
-	return e.val, true
-}
-
-func store(command, val string) {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	cache[command] = cacheEntry{val: val, at: now()}
 }
 
 // lookupStatus is what one secrets-file key turned out to be.
@@ -387,11 +288,11 @@ func Lookup(files []string, key string) (value, path string, found bool, err err
 	return "", got.path, false, nil
 }
 
-// Check validates a Profile's secret references without running any
-// command: every ${file:KEY} must resolve in files, every ${cmd:...} must
-// carry a body, and the removed ${env:...} form is refused. hqdb check
-// runs it, so a config is verified without touching a secret manager.
-// Values are visited in sorted key order so the reported error is stable.
+// Check validates a Profile's secret references without opening a
+// connection: every ${file:KEY} must resolve in files, and the removed
+// ${env:...} and ${cmd:...} forms are refused. hqdb check runs it, so a
+// config is verified before anything is probed. Values are visited in
+// sorted key order so the reported error is stable.
 func Check(p map[string]any, files []string) error {
 	keys := make([]string, 0, len(p))
 	for k := range p {
@@ -421,14 +322,8 @@ func Check(p map[string]any, files []string) error {
 func checkRefs(fs *fileSet, s string) error {
 	for _, m := range ref.FindAllStringSubmatch(s, -1) {
 		switch m[1] {
-		case "env":
-			return fmt.Errorf("secret reference ${env:%s}: the ${env:...} form is no longer supported; "+
-				"store the value in %s and reference it as ${file:KEY}, or use ${cmd:command}",
-				m[2], filepath.Base(hintFile(fs.paths)))
-		case "cmd":
-			if m[2] == "" {
-				return fmt.Errorf("secret reference ${cmd:}: command is empty")
-			}
+		case "env", "cmd":
+			return removed(m[1], m[2], fs.paths)
 		case "file":
 			if _, err := fs.value(m[2]); err != nil {
 				return err

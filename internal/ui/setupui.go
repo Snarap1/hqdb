@@ -21,7 +21,6 @@ type setupStage int
 const (
 	setupFill setupStage = iota
 	setupPickSecrets
-	setupPickStore
 	setupConfirm
 	setupApplying
 	setupDone
@@ -37,17 +36,15 @@ var (
 )
 
 // SetupModel is the wizard over internal/setup: pick the literal
-// credentials to move, pick the store, apply, see the results. The
-// wizard never renders a secret, only where it lives.
+// credentials to move into the secrets file, confirm, apply, see the
+// results; the missing ${file:KEY} values come first. The wizard never
+// renders a secret, only where it lives.
 type SetupModel struct {
-	secrets  []setup.Secret
-	missing  []setup.Missing // ${file:KEY} references with no value yet
-	stores   []setup.Store   // the available ones
-	runner   setup.Runner
-	stage    setupStage
-	cursor   int
-	checked  map[int]bool
-	storeIdx int
+	secrets []setup.Secret
+	missing []setup.Missing // ${file:KEY} references with no value yet
+	stage   setupStage
+	cursor  int
+	checked map[int]bool
 	// fillIdx is the missing reference being typed for, and input the
 	// value typed so far; filled collects the values until they are
 	// written, so nothing reaches a file before the apply step.
@@ -63,10 +60,9 @@ type SetupModel struct {
 	height int
 }
 
-// NewSetupModel builds the wizard over the literal credentials found,
-// the ${file:KEY} references still missing a value, and the stores it may
-// offer. runner executes the stores' commands; tests inject a fake.
-func NewSetupModel(secrets []setup.Secret, missing []setup.Missing, stores []setup.Store, runner setup.Runner) SetupModel {
+// NewSetupModel builds the wizard over the literal credentials found and
+// the ${file:KEY} references still missing a value.
+func NewSetupModel(secrets []setup.Secret, missing []setup.Missing) SetupModel {
 	checked := make(map[int]bool, len(secrets))
 	for i := range secrets {
 		checked[i] = true
@@ -74,8 +70,6 @@ func NewSetupModel(secrets []setup.Secret, missing []setup.Missing, stores []set
 	m := SetupModel{
 		secrets: secrets,
 		missing: missing,
-		stores:  setup.Available(stores),
-		runner:  runner,
 		checked: checked,
 		stage:   setupDone,
 	}
@@ -142,7 +136,7 @@ func (m SetupModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.notice = "nothing is selected: space toggles a credential, a selects or clears them all"
 				return m, nil
 			}
-			m.notice, m.stage, m.cursor = "", setupPickStore, 0
+			m.notice, m.stage, m.cursor = "", setupConfirm, 0
 		case "a":
 			all := true
 			for i := range m.secrets {
@@ -152,29 +146,12 @@ func (m SetupModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.checked[i] = !all
 			}
 		}
-	case setupPickStore:
-		switch s {
-		case "q":
-			return m, tea.Quit
-		case "esc":
-			m.notice, m.stage, m.cursor = "", setupPickSecrets, 0
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-		case "down", "j":
-			if m.cursor < len(m.stores)-1 {
-				m.cursor++
-			}
-		case "enter":
-			m.stage = setupConfirm
-		}
 	case setupConfirm:
 		switch s {
 		case "q":
 			return m, tea.Quit
 		case "esc", "n":
-			m.stage = setupPickStore
+			m.notice, m.stage, m.cursor = "", setupPickSecrets, 0
 		case "enter", "y":
 			m.stage = setupApplying
 			return m, m.apply()
@@ -234,21 +211,18 @@ func (m SetupModel) fillKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // apply writes the filled values, then moves every checked secret into the
-// chosen store.
+// secrets file beside its config.
 func (m SetupModel) apply() tea.Cmd {
-	var items []setup.Item
-	if len(m.secrets) > 0 {
-		store := m.stores[m.storeIdx]
-		for i, s := range m.secrets {
-			if m.checked[i] {
-				items = append(items, setup.Item{Secret: s, Store: store})
-			}
+	var found []setup.Secret
+	for i, s := range m.secrets {
+		if m.checked[i] {
+			found = append(found, s)
 		}
 	}
 	filled := m.filled
 	return func() tea.Msg {
 		results := setup.Write(filled)
-		return setupResultsMsg{results: append(results, setup.Apply(items, m.runner)...)}
+		return setupResultsMsg{results: append(results, setup.Apply(found)...)}
 	}
 }
 
@@ -304,36 +278,24 @@ func (m SetupModel) body() string {
 			}
 			fmt.Fprintf(&b, "%s %s\n", setupHintStyle.Render(mark), style.Render(row))
 		}
-	case setupPickStore:
-		fmt.Fprintln(&b, setupHintStyle.Render("Move them into which store?"))
-		fmt.Fprintln(&b)
-		for i, s := range m.stores {
-			style := setupSelStyle
-			if i != m.cursor {
-				style = lipgloss.NewStyle().Foreground(colorText)
-			}
-			fmt.Fprintf(&b, "  %s\n", style.Render(s.Title))
-		}
-		fmt.Fprintln(&b)
-		fmt.Fprintln(&b, setupHintStyle.Render("The store is written through its own CLI; the config gets a reference that reads it back (ADR-0008)."))
 	case setupConfirm:
 		if len(m.filled) > 0 {
 			fmt.Fprintln(&b, setupHintStyle.Render(fmt.Sprintf(
 				"%d value(s) go to %s.", len(m.filled), filepath.Base(setup.SecretsFile(m.filled[0].Missing.File)))))
 			fmt.Fprintln(&b)
 		}
-		fmt.Fprintln(&b, setupHintStyle.Render("The config lines change to:"))
+		fmt.Fprintln(&b, setupHintStyle.Render("Each value goes to the secrets file beside its config, and the config line becomes:"))
 		fmt.Fprintln(&b)
-		store := m.stores[m.storeIdx]
 		for i, s := range m.secrets {
 			if !m.checked[i] {
 				continue
 			}
 			fmt.Fprintf(&b, "  %s %s\n", m.secretRow(s), setupOkStyle.Render("->"))
-			fmt.Fprintf(&b, "    %s\n", setupRefStyle.Render(store.Reference(s.Profile)))
+			fmt.Fprintf(&b, "    %s\n", setupRefStyle.Render("${file:"+setup.KeyName(s.Profile)+"}"))
+			fmt.Fprintf(&b, "    %s\n", setupHintStyle.Render(setup.SecretsFile(s.File)))
 		}
 		fmt.Fprintln(&b)
-		fmt.Fprintln(&b, setupHintStyle.Render("Enter applies, Esc picks another store, q quits."))
+		fmt.Fprintln(&b, setupHintStyle.Render("Enter applies, Esc goes back, q quits."))
 	case setupApplying:
 		fmt.Fprintln(&b, setupHintStyle.Render("Writing the credentials..."))
 	case setupDone:
@@ -372,10 +334,10 @@ func (m SetupModel) pad(s string) string {
 }
 
 // RunSetup is "hqdb setup": it finds the literal credentials to move into
-// a store and the ${file:KEY} references a shared config still needs, and
-// runs the wizard over them. With neither, it says so and exits quietly.
-// Without a terminal it prints the work list instead, so an agent can fill
-// the secrets file by hand.
+// the secrets file and the ${file:KEY} references a shared config still
+// needs, and runs the wizard over them. With neither, it says so and exits
+// quietly. Without a terminal it prints the work list instead, so an agent
+// can fill the secrets file by hand.
 func RunSetup(cfg *config.Config) error {
 	found, err := setup.Find(cfg)
 	if err != nil {
@@ -393,14 +355,7 @@ func RunSetup(cfg *config.Config) error {
 		PrintPlan(os.Stdout, found, missing)
 		return nil
 	}
-	stores := setup.Stores()
-	if len(setup.Available(stores)) == 0 {
-		// The secrets file store is always available, so this only guards
-		// a future platform with no store at all.
-		fmt.Println("no secret store is available on this machine; write hqdb.secrets.toml by hand instead")
-		return nil
-	}
-	m := NewSetupModel(found, missing, stores, setup.ExecRunner())
+	m := NewSetupModel(found, missing)
 	_, err = tea.NewProgram(m).Run()
 	return err
 }
@@ -418,7 +373,7 @@ func interactiveStdin() bool {
 // secret, and it is what hqdb setup prints when no terminal is attached.
 func PrintPlan(w io.Writer, found []setup.Secret, missing []setup.Missing) {
 	if len(found) > 0 {
-		fmt.Fprintln(w, "literal credentials to move into a store:")
+		fmt.Fprintln(w, "literal credentials to move into a secrets file:")
 		for _, s := range found {
 			fmt.Fprintf(w, "  %-16s %-14s %s\n", s.Profile, s.Kind, s.File)
 		}

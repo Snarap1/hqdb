@@ -5,7 +5,6 @@
 package adapters
 
 import (
-	"context"
 	"crypto/tls"
 	"database/sql"
 	"fmt"
@@ -76,7 +75,7 @@ func (c *Redis) Sep() string { return c.sep }
 // Open validates the profile and opens a fresh connection for its
 // adapter.
 func Open(p map[string]any) (DB, error) {
-	q, adapter, err := resolved(context.Background(), p)
+	q, adapter, err := resolved(p)
 	if err != nil {
 		return nil, err
 	}
@@ -91,12 +90,12 @@ func Open(p map[string]any) (DB, error) {
 // seeing the raw table from the config file. Validation runs after the
 // expansion, so a reference may fill any string option and the expanded
 // value is still checked.
-func resolved(ctx context.Context, p map[string]any) (map[string]any, string, error) {
+func resolved(p map[string]any) (map[string]any, string, error) {
 	files, err := config.SecretFiles()
 	if err != nil {
 		return nil, "", err
 	}
-	q, err := secrets.Resolve(ctx, p, files)
+	q, err := secrets.Resolve(p, files)
 	if err != nil {
 		return nil, "", err
 	}

@@ -127,9 +127,8 @@ func TestRunUnknownProfile(t *testing.T) {
 }
 
 func TestRunChecksSecretReferencesWithoutExecuting(t *testing.T) {
-	// --no-probe reports a seeds file key the file does not carry, the
-	// removed ${env:...} form, and an empty command, and never runs a
-	// ${cmd:...} reference.
+	// --no-probe reports a secrets file key the file does not carry and
+	// the removed reference forms, without opening a connection.
 	secretsPath := withSecrets(t, "PW = \"v\"\n")
 	cases := []struct {
 		name    string
@@ -142,10 +141,11 @@ func TestRunChecksSecretReferencesWithoutExecuting(t *testing.T) {
 		{"removed env form", map[string]any{"adapter": "postgres",
 			"password": "${env:HOME}"},
 			"secret reference ${env:HOME}: the ${env:...} form is no longer supported; " +
-				"store the value in " + config.SecretFileName + " and reference it as ${file:KEY}, or use ${cmd:command}"},
-		{"empty command", map[string]any{"adapter": "redis",
-			"password": "${cmd:}"},
-			`secret reference ${cmd:}: command is empty`},
+				"store the value in " + config.SecretFileName + " and reference it as ${file:KEY}"},
+		{"removed cmd form", map[string]any{"adapter": "redis",
+			"password": "${cmd:pass show db/prod}"},
+			"secret reference ${cmd:pass show db/prod}: the ${cmd:...} form is no longer supported; " +
+				"store the value in " + config.SecretFileName + " and reference it as ${file:KEY}"},
 		{"resolvable file key", map[string]any{"adapter": "postgres",
 			"password": "${file:PW}"}, ""},
 	}

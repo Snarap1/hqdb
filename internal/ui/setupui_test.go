@@ -80,19 +80,9 @@ func setupTestSecrets() []setup.Secret {
 	}
 }
 
-// setupTestStores returns one available store, so the store step opens.
-func setupTestStores() []setup.Store {
-	return []setup.Store{{
-		ID:        "test",
-		Title:     "test store",
-		Available: true,
-		Reference: func(profile string) string { return "${env:TEST_" + strings.ToUpper(profile) + "_PASSWORD}" },
-	}}
-}
-
 // TestSetupPickKeys covers the credential list's keys: space toggles the
 // row under the cursor and nothing more, enter continues only with a
-// selection, a flips every row, esc from the store step keeps the
+// selection, a flips every row, esc from the confirmation keeps the
 // selection.
 func TestSetupPickKeys(t *testing.T) {
 	cases := []struct {
@@ -122,10 +112,10 @@ func TestSetupPickKeys(t *testing.T) {
 			stage:   setupPickSecrets,
 		},
 		{
-			name:    "enter keeps the selection and opens the store step",
+			name:    "enter keeps the selection and opens the confirmation",
 			keys:    []string{"down", "space", "enter"},
 			checked: []bool{true, false},
-			stage:   setupPickStore,
+			stage:   setupConfirm,
 		},
 		{
 			name:    "enter with nothing selected stays and says so",
@@ -141,7 +131,7 @@ func TestSetupPickKeys(t *testing.T) {
 			stage:   setupPickSecrets,
 		},
 		{
-			name:    "esc from the store step keeps the selection",
+			name:    "esc from the confirmation keeps the selection",
 			keys:    []string{"down", "space", "enter", "esc"},
 			checked: []bool{true, false},
 			stage:   setupPickSecrets,
@@ -149,7 +139,7 @@ func TestSetupPickKeys(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			m := setupSendAll(t, NewSetupModel(setupTestSecrets(), nil, setupTestStores(), nil), c.keys...)
+			m := setupSendAll(t, NewSetupModel(setupTestSecrets(), nil), c.keys...)
 			if m.stage != c.stage {
 				t.Errorf("stage = %d, want %d", m.stage, c.stage)
 			}
@@ -172,7 +162,7 @@ func TestSetupPickKeys(t *testing.T) {
 }
 
 // TestSetupAppliesOnlyCheckedSecrets walks the wizard with one row
-// cleared and proves the config and the store saw exactly that one
+// cleared and proves the config and the secrets file saw exactly that one
 // credential: a partial selection must never move the others.
 func TestSetupAppliesOnlyCheckedSecrets(t *testing.T) {
 	dir := t.TempDir()
@@ -190,21 +180,10 @@ password = "beta-secret"
 		{Profile: "alpha", Kind: setup.KindPassword, Value: "alpha-secret", File: path},
 		{Profile: "beta", Kind: setup.KindPassword, Value: "beta-secret", File: path},
 	}
-	var stores []setup.Store
-	for _, s := range setup.Stores() {
-		if s.ID == "file" {
-			stores = append(stores, s)
-		}
-	}
-	if len(stores) == 0 {
-		t.Fatal("setup.Stores carries no secrets file store")
-	}
-
-	// beta is checked by default, so clearing it selects alpha alone:
-	// down to beta, space to clear it, enter for the store, enter for its
-	// only row, enter to confirm.
-	m := setupSendAll(t, NewSetupModel(secrets, nil, stores, nil),
-		"down", "space", "enter", "enter", "enter")
+	// beta is checked by default, so clearing it selects alpha alone: down
+	// to beta, space to clear it, enter for the confirmation, enter to
+	// apply.
+	m := setupSendAll(t, NewSetupModel(secrets, nil), "down", "space", "enter", "enter")
 	if m.stage != setupDone {
 		t.Fatalf("stage = %d, want setupDone; results = %+v", m.stage, m.results)
 	}
@@ -247,11 +226,9 @@ func TestSetupFillStage(t *testing.T) {
 			{Profile: "prod", Key: "report", File: configFile},
 		}
 	}
-	stores := setupTestStores()
-
 	t.Run("values go to the secrets file beside the config", func(t *testing.T) {
 		configFile, missing := fillSetup(t)
-		m := NewSetupModel(nil, missing, stores, nil)
+		m := NewSetupModel(nil, missing)
 		if m.stage != setupFill {
 			t.Fatalf("stage = %d, want setupFill", m.stage)
 		}
@@ -284,7 +261,7 @@ func TestSetupFillStage(t *testing.T) {
 
 	t.Run("an empty value stays on the step", func(t *testing.T) {
 		_, missing := fillSetup(t)
-		m := setupSend(t, NewSetupModel(nil, missing, stores, nil), "enter")
+		m := setupSend(t, NewSetupModel(nil, missing), "enter")
 		if m.stage != setupFill || m.fillIdx != 0 {
 			t.Errorf("stage = %d, fillIdx = %d; want the first value again", m.stage, m.fillIdx)
 		}
@@ -295,7 +272,7 @@ func TestSetupFillStage(t *testing.T) {
 
 	t.Run("esc leaves without writing", func(t *testing.T) {
 		configFile, missing := fillSetup(t)
-		m := NewSetupModel(nil, missing, stores, nil)
+		m := NewSetupModel(nil, missing)
 		m = setupType(t, m, "typed")
 		_, cmd := m.Update(setupKey(t, "esc"))
 		if cmd == nil {
@@ -309,7 +286,7 @@ func TestSetupFillStage(t *testing.T) {
 	t.Run("fill comes before the credential list", func(t *testing.T) {
 		configFile, missing := fillSetup(t)
 		withLiterals := []setup.Secret{{Profile: "alpha", Kind: setup.KindPassword, Value: "x", File: configFile}}
-		m := NewSetupModel(withLiterals, missing, stores, nil)
+		m := NewSetupModel(withLiterals, missing)
 		if m.stage != setupFill {
 			t.Fatalf("stage = %d, want setupFill first", m.stage)
 		}
@@ -337,7 +314,7 @@ func TestPrintPlan(t *testing.T) {
 	PrintPlan(&out, found, missing)
 	got := out.String()
 	for _, want := range []string{
-		"literal credentials to move into a store:",
+		"literal credentials to move into a secrets file:",
 		"prod",
 		"password",
 		"/cfg/hqdb.toml",

@@ -16,22 +16,16 @@ import (
 	"github.com/Snarap1/hqdb/internal/ui"
 )
 
-// startSetup starts the setup wizard over the found secrets, offering
-// only the secrets file store so the flow is deterministic and never
-// touches a real secret manager (its Move just writes the file).
+// startSetup starts the setup wizard over the found secrets: the secrets
+// file is the only destination, so the flow is deterministic and never
+// touches a CLI.
 func startSetup(t *testing.T, cfg *config.Config) *teatest.TestModel {
 	t.Helper()
 	found, err := setup.Find(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stores []setup.Store
-	for _, s := range setup.Stores() {
-		if s.ID == "file" {
-			stores = append(stores, s)
-		}
-	}
-	tm := teatest.NewTestModel(t, ui.NewSetupModel(found, nil, stores, nil), teatest.WithInitialTermSize(100, 30))
+	tm := teatest.NewTestModel(t, ui.NewSetupModel(found, nil), teatest.WithInitialTermSize(100, 30))
 	t.Cleanup(func() {
 		tm.Quit()
 		time.Sleep(50 * time.Millisecond)
@@ -50,7 +44,7 @@ password = "literal"
 
 [profiles.secured]
 adapter = "postgres"
-password = "${cmd:pass show hqdb/secured}"
+password = "${file:secured}"
 `
 	if err := os.WriteFile(cfgPath, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
@@ -71,16 +65,14 @@ password = "${cmd:pass show hqdb/secured}"
 	if strings.Contains(screen, "secured") {
 		t.Errorf("the already-referenced profile was listed; it must not be:\n%s", screen)
 	}
-	// Enter picks the secrets, Enter the env store, Enter confirms.
-	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
-	waitForText(t, tm, "secrets file beside the config")
+	// Enter picks the secrets, Enter confirms.
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
 	waitForText(t, tm, "${file:prod}")
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
 	waitForText(t, tm, "Run hqdb check to confirm")
 
 	// The config carries the reference where the literal was, and the
-	// env file carries the value; the referenced profile is untouched.
+	// secrets file carries the value; the referenced profile is untouched.
 	got, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatal(err)

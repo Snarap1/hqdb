@@ -41,8 +41,8 @@ Rules that look like bugs and are not:
 - A bare `name` column is not masked: it is deliberately not a built-in rule; users add it to `[masking] columns`.
 - A phone stored as a bare integer is caught by column name only: the phone detector needs a `+`, `00`, or a national trunk prefix.
 - Profiles are raw `map[string]any` tables read through `config.Opt*` accessors; per-adapter key validation rejects unknown keys with the valid-key list.
-- `hqdb setup` offers no store on Windows except the secrets file - not the Credential Manager, not `pass`: a binary that prints a stored password is what an antivirus treats as an infostealer, and `pass` is a bash script where `${cmd:...}` goes through `cmd /C` (ADR-0009).
-- The `${env:...}` form is refused, not treated as a literal: a config written for it must not send "${env:NAME}" as the password (ADR-0008).
+- `hqdb setup` has one store, `hqdb.secrets.toml` beside the config: an OS keyring read would need cgo or per-OS code, and a binary that prints a stored password out of the Credential Manager is what an antivirus treats as an infostealer (ADR-0009).
+- The `${env:...}` and `${cmd:...}` forms are refused, not treated as literals: a config written for them must not send "${cmd:pass show db}" as the password. `${file:KEY}` is the only reference form (ADR-0008).
 - `hqdb.secrets.toml` is plain text mode 0600 beside a config file, and `${file:KEY}` reads the nearest one; a team commits the config and gitignores this file (ADR-0008).
 
 ## Development Commands

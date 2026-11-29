@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -42,7 +41,11 @@ password = "literal"          # inline comment
 
 [profiles.ref]
 adapter = "postgres"
-password = "${cmd:pass show hqdb/ref}"
+password = "${file:ref}"
+
+[profiles.removed]
+adapter = "postgres"
+password = "${cmd:pass show hqdb/removed}"
 
 [profiles.empty]
 adapter = "postgres"
@@ -125,7 +128,7 @@ password = "keep-me"
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ref := "${cmd:pass show hqdb/prod}"
+	ref := "${file:prod}"
 	if err := Patch(path, "prod", KindPassword, "literal", ref); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +138,7 @@ password = "keep-me"
 	}
 	got := string(after)
 	for _, want := range []string{
-		`password = "${cmd:pass show hqdb/prod}"          # inline comment survives`,
+		`password = "${file:prod}"          # inline comment survives`,
 		"# the header comment survives",
 		`host = "db"                  # and this one`,
 		`password = "keep-me"`,
@@ -155,11 +158,11 @@ func TestPatchQuotedHeaderAndProfile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Patch(path, "my prod", KindPassword, "s3cret", "${env:HQDB_MY_PROD_PASSWORD}"); err != nil {
+	if err := Patch(path, "my prod", KindPassword, "s3cret", "${file:my prod}"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(path)
-	if !strings.Contains(string(got), `password = "${env:HQDB_MY_PROD_PASSWORD}"`) {
+	if !strings.Contains(string(got), `password = "${file:my prod}"`) {
 		t.Errorf("got:\n%s", got)
 	}
 }
@@ -170,11 +173,11 @@ func TestPatchURLPassword(t *testing.T) {
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Patch(path, "url", KindURL, "p@ss", "${env:HQDB_URL_PASSWORD}"); err != nil {
+	if err := Patch(path, "url", KindURL, "p@ss", "${file:url}"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(path)
-	want := `conn_str = "postgres://u:${env:HQDB_URL_PASSWORD}@127.0.0.1:5432/db"`
+	want := `conn_str = "postgres://u:${file:url}@127.0.0.1:5432/db"`
 	if !strings.Contains(string(got), want) {
 		t.Errorf("got:\n%s\nwant %q", got, want)
 	}
@@ -193,11 +196,11 @@ conn_str = [
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Patch(path, "odbc", KindODBC, "odbc-secret", "${cmd:pass show hqdb/odbc}"); err != nil {
+	if err := Patch(path, "odbc", KindODBC, "odbc-secret", "${file:odbc}"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(path)
-	want := `"Pwd=${cmd:pass show hqdb/odbc};",`
+	want := `"Pwd=${file:odbc};",`
 	if !strings.Contains(string(got), want) {
 		t.Errorf("got:\n%s", got)
 	}
@@ -211,7 +214,7 @@ conn_str = [
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(cs, "${cmd:pass show hqdb/odbc}") {
+	if !strings.Contains(cs, "${file:odbc}") {
 		t.Errorf("conn_str = %q, want the reference joined in", cs)
 	}
 }
@@ -225,7 +228,7 @@ func TestPatchRefusesWhatItCannotRewrite(t *testing.T) {
 	}{
 		{"multiline password", "[profiles.p]\npassword = \"\"\"li\nteral\"\"\"\n", "p", KindPassword, "li\nteral",
 			"the password value of profile \"p\" could not be rewritten safely (multiline, escaped, or no longer the literal value); edit it by hand"},
-		{"already referenced", "[profiles.p]\npassword = \"${env:X}\"\n", "p", KindPassword, "old",
+		{"already referenced", "[profiles.p]\npassword = \"${file:X}\"\n", "p", KindPassword, "old",
 			"the password value of profile \"p\" could not be rewritten safely (multiline, escaped, or no longer the literal value); edit it by hand"},
 		{"missing profile", "[profiles.other]\npassword = \"x\"\n", "p", KindPassword, "x",
 			`could not find profile "p"`},
@@ -236,7 +239,7 @@ func TestPatchRefusesWhatItCannotRewrite(t *testing.T) {
 			if err := os.WriteFile(path, []byte(c.text), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			err := Patch(path, c.profile, c.kind, c.secret, "${env:HQDB_P_PASSWORD}")
+			err := Patch(path, c.profile, c.kind, c.secret, "${file:p}")
 			if err == nil {
 				t.Fatal("expected a refusal")
 			}
@@ -265,7 +268,7 @@ columns = ["name"]
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Patch(path, "p", KindPassword, "x", "${env:HQDB_P_PASSWORD}"); err != nil {
+	if err := Patch(path, "p", KindPassword, "x", "${file:p}"); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := config.FileDoc(path)
@@ -281,80 +284,21 @@ columns = ["name"]
 	}
 }
 
-func TestStoresPass(t *testing.T) {
-	stores := Stores()
-	var pass *Store
-	for i := range stores {
-		if stores[i].ID == "pass" {
-			pass = &stores[i]
-		}
-	}
-	if pass == nil {
-		t.Fatal("pass store missing")
-	}
-	if got := pass.Reference("prod"); got != "${cmd:pass show hqdb/prod}" {
-		t.Errorf("reference = %q", got)
-	}
-	var ranCmd string
-	var ranArgs []string
-	var ranStdin string
-	run := func(command string, args []string, stdin string) (string, error) {
-		ranCmd, ranArgs, ranStdin = command, args, stdin
-		return "stored-secret\n", nil
-	}
-	s := Secret{Profile: "prod"}
-	if _, err := pass.Move(run, s, "stored-secret"); err != nil {
-		t.Fatal(err)
-	}
-	if ranCmd != "pass" || !reflect.DeepEqual(ranArgs, []string{"insert", "-m", "-f", "hqdb/prod"}) || ranStdin != "stored-secret\n" {
-		t.Errorf("Move ran %s %v with stdin %q, want pass insert -m -f over stdin", ranCmd, ranArgs, ranStdin)
-	}
-	if err := pass.Verify(run, s, "stored-secret"); err != nil {
-		t.Errorf("Verify = %v, want a pass", err)
-	}
-	if err := pass.Verify(run, s, "other"); err == nil {
-		t.Error("Verify must fail on a mismatch")
-	} else if !strings.Contains(err.Error(), "did not read back") {
-		t.Errorf("Verify = %v, want the read-back wording", err)
-	}
-}
-
-// TestStoresFile pins the store every platform gets: the value goes into
-// hqdb.secrets.toml beside the config that contributes the Profile, and
-// the config gets a ${file:KEY} reference (ADR-0009).
-func TestStoresFile(t *testing.T) {
+// TestSecretsFile pins where the value goes: hqdb.secrets.toml beside the
+// config that contributes the Profile, mode 0600, with the header that
+// says not to commit it, and a key that is the Profile name (ADR-0009).
+func TestSecretsFile(t *testing.T) {
 	dir := t.TempDir()
 	configFile := filepath.Join(dir, "hqdb.toml")
 	if err := os.WriteFile(configFile, []byte("[profiles.prod]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var file *Store
-	for i := range Stores() {
-		if Stores()[i].ID == "file" {
-			s := Stores()[i]
-			file = &s
-		}
-	}
-	if file == nil {
-		t.Fatal("secrets file store missing")
-	}
-	if !file.Available {
-		t.Error("the secrets file store must be available everywhere")
-	}
-	if got := file.Reference("my prod"); got != "${file:my prod}" {
-		t.Errorf("reference = %q", got)
-	}
-	s := Secret{Profile: "my prod", Kind: KindPassword, Value: "s3cr et", File: configFile}
-	notes, err := file.Move(nil, s, "s3cr et")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(notes) == 0 || !strings.Contains(notes[0], "gitignore") {
-		t.Errorf("notes = %q, want the gitignore hint", notes)
-	}
 	path := SecretsFile(configFile)
 	if path != filepath.Join(dir, config.SecretFileName) {
-		t.Errorf("secrets file = %q, want it beside the config", path)
+		t.Fatalf("secrets file = %q, want it beside the config", path)
+	}
+	if err := SaveFile(path, KeyName("my prod"), "s3cr et"); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -370,18 +314,12 @@ func TestStoresFile(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("secrets file mode = %v, want 0600", info.Mode().Perm())
 	}
-	if err := file.Verify(nil, s, "s3cr et"); err != nil {
-		t.Errorf("Verify = %v, want a pass", err)
-	}
-	if err := file.Verify(nil, s, "rotated"); err == nil {
-		t.Error("Verify must fail on a mismatch")
-	}
 	// Re-running updates the key instead of doubling it, and leaves other
-	// profiles' keys alone.
+	// keys alone.
 	if err := SaveFile(path, "other", "other"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := file.Move(nil, s, "rotated"); err != nil {
+	if err := SaveFile(path, KeyName("my prod"), "rotated"); err != nil {
 		t.Fatal(err)
 	}
 	keys, err := Keys(path)
@@ -391,8 +329,11 @@ func TestStoresFile(t *testing.T) {
 	if !reflect.DeepEqual(keys, []string{"my prod", "other"}) {
 		t.Errorf("keys = %v, want both, sorted", keys)
 	}
-	if err := file.Verify(nil, s, "rotated"); err != nil {
-		t.Errorf("Verify after rotation = %v", err)
+	if err := VerifyFile(path, "my prod", "rotated"); err != nil {
+		t.Errorf("VerifyFile after rotation = %v", err)
+	}
+	if err := VerifyFile(path, "my prod", "s3cr et"); err == nil {
+		t.Error("VerifyFile must fail on a mismatch")
 	}
 }
 
@@ -407,80 +348,6 @@ func TestSaveFileRefusesBrokenFile(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != "not toml [" {
 		t.Errorf("the file changed: %q", data)
-	}
-}
-
-func TestStoresSecretServiceOnLinux(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("the linux Secret Service store")
-	}
-	stores := Stores()
-	var os *Store
-	for i := range stores {
-		if stores[i].ID == "secret-service" {
-			os = &stores[i]
-		}
-	}
-	if os == nil {
-		t.Fatal("secret-service store missing")
-	}
-	if got := os.Reference("prod"); got != "${cmd:secret-tool lookup service hqdb profile prod}" {
-		t.Errorf("reference = %q", got)
-	}
-	var ranArgs []string
-	var ranStdin string
-	run := func(command string, args []string, stdin string) (string, error) {
-		ranArgs, ranStdin = args, stdin
-		return "s\n", nil
-	}
-	s := Secret{Profile: "prod"}
-	if _, err := os.Move(run, s, "s"); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(ranArgs, []string{"store", "--label=hqdb/prod", "service", "hqdb", "profile", "prod"}) || ranStdin != "s" {
-		t.Errorf("Move ran %v with stdin %q, want the secret over stdin", ranArgs, ranStdin)
-	}
-	if err := os.Verify(run, s, "s"); err != nil {
-		t.Errorf("Verify = %v", err)
-	}
-}
-
-// TestStoresWindowsHasTheFileOnly pins the decision in ADR-0009: hqdb
-// does not read the Windows Credential Manager, because a binary that
-// pulls a stored password out of the OS store and prints it is what an
-// antivirus treats as an infostealer, and pass is out because a
-// ${cmd:...} there runs through cmd /C. The secrets file needs neither,
-// so it is the one store Windows gets.
-func TestStoresWindowsHasTheFileOnly(t *testing.T) {
-	var ids []string
-	for _, s := range stores("windows") {
-		if s.Available {
-			ids = append(ids, s.ID)
-			continue
-		}
-		switch s.ID {
-		case "keychain", "secret-service":
-			t.Errorf("store %q must not exist on Windows", s.ID)
-		}
-	}
-	if !reflect.DeepEqual(ids, []string{"file"}) {
-		t.Errorf("available stores on Windows = %v, want the secrets file alone", ids)
-	}
-	if s, ok := osStore("windows"); ok {
-		t.Fatalf("osStore(%q) = %q, want no store", "windows", s.ID)
-	}
-	// A POSIX platform always offers the secrets file too, beside its own
-	// store and pass when installed.
-	for _, goos := range []string{"linux", "darwin"} {
-		found := false
-		for _, s := range stores(goos) {
-			if s.ID == "file" && s.Available {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("stores(%q) must offer the secrets file", goos)
-		}
 	}
 }
 
@@ -567,13 +434,7 @@ password = "keep-me"
 	if prod == nil {
 		t.Fatalf("Find = %+v, want prod", found)
 	}
-	var file Store
-	for _, s := range Stores() {
-		if s.ID == "file" {
-			file = s
-		}
-	}
-	results := Apply([]Item{{Secret: *prod, Store: file}}, nil)
+	results := Apply([]Secret{*prod})
 	if len(results) != 1 || !results[0].Ok {
 		t.Fatalf("Apply = %+v", results)
 	}
@@ -601,35 +462,27 @@ password = "keep-me"
 	}
 }
 
-func TestApplyStoreFailureLeavesConfig(t *testing.T) {
+func TestApplyWriteFailureLeavesConfig(t *testing.T) {
 	const text = `[profiles.prod]
 password = "literal"
 `
 	_, path := loadFrom(t, text)
-	var pass Store
-	for _, s := range Stores() {
-		if s.ID == "pass" {
-			pass = s
-		}
+	// A directory where the secrets file belongs makes the write fail, the
+	// way a read-only home does: the config must stay exactly as it was.
+	if err := os.MkdirAll(SecretsFile(path), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	// The fake pass store fails to read the secret back.
-	run := func(command string, args []string, stdin string) (string, error) {
-		if len(args) > 0 && args[0] == "show" {
-			return "not-the-secret", nil
-		}
-		return "", nil
-	}
-	results := Apply([]Item{{Secret: Secret{Profile: "prod", Kind: KindPassword, Value: "literal", File: path}, Store: pass}}, run)
+	results := Apply([]Secret{{Profile: "prod", Kind: KindPassword, Value: "literal", File: path}})
 	if len(results) != 1 || results[0].Ok {
 		t.Fatalf("Apply = %+v, want a failure", results)
 	}
-	if !strings.Contains(results[0].Err.Error(), "did not read the secret back") {
+	if !strings.Contains(results[0].Err.Error(), "writing ") {
 		t.Errorf("err = %v", results[0].Err)
 	}
 	// The config still carries the literal: nothing was stranded.
 	got, _ := os.ReadFile(path)
-	if strings.Contains(string(got), "${cmd:pass") {
-		t.Errorf("the config was patched although the store failed:\n%s", got)
+	if string(got) != text {
+		t.Errorf("the config was patched although the write failed:\n%s", got)
 	}
 }
 

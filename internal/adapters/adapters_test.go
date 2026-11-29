@@ -247,14 +247,15 @@ func TestOpenResolvesSecretReferences(t *testing.T) {
 	}
 }
 
-func TestOpenResolvesCmdReference(t *testing.T) {
-	// A failing command surfaces as the reference error before any driver
-	// work, proving the command ran inside Open. exit works under both sh
-	// and cmd.
+func TestOpenRefusesRemovedForms(t *testing.T) {
+	// The removed forms fail Open before any driver work, proving the
+	// wiring of secrets.Resolve into the public entries without opening a
+	// connection.
 	p := map[string]any{"adapter": "postgres", "host": "127.0.0.1",
-		"password": "${cmd:exit 7}"}
+		"password": "${cmd:pass show db/prod}"}
 	_, err := Open(p)
-	want := "secret reference ${cmd:exit 7}: command failed: exit status 7"
+	want := "secret reference ${cmd:pass show db/prod}: the ${cmd:...} form is no longer supported; " +
+		"store the value in hqdb.secrets.toml and reference it as ${file:KEY}"
 	if err == nil || err.Error() != want {
 		t.Errorf("Open = %v, want %q", err, want)
 	}

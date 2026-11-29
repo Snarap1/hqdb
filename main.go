@@ -34,7 +34,7 @@ Usage:
                             serve the Profiles to an AI agent over MCP (stdio)
   hqdb check [flags] [profile ...]
                             validate the config and probe each Profile
-  hqdb setup                move literal credentials into a secret store
+  hqdb setup                move literal credentials into hqdb.secrets.toml
   hqdb version              print the version
 
 Config: hqdb.toml, .hqdb.toml, $XDG_CONFIG_HOME/hqdb/config.toml,

@@ -1,13 +1,10 @@
 package secrets
 
 import (
-	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 // secretsFile writes a secrets file and returns its path.
@@ -21,9 +18,8 @@ func secretsFile(t *testing.T, body string) string {
 }
 
 func TestExpandLiteral(t *testing.T) {
-	// Only a full ${cmd:...} or ${file:...} form is a reference;
-	// everything else is literal, so a password written in the file keeps
-	// working.
+	// Only a full ${file:...} form is a reference; everything else is
+	// literal, so a password written in the file keeps working.
 	literals := []string{
 		"",
 		"no reference at all",
@@ -36,7 +32,7 @@ func TestExpandLiteral(t *testing.T) {
 		"${vault:prod/password}",
 	}
 	for _, s := range literals {
-		got, err := Expand(context.Background(), s, nil)
+		got, err := Expand(s, nil)
 		if err != nil {
 			t.Errorf("Expand(%q) = %v, want no error", s, err)
 		}
@@ -58,7 +54,7 @@ func TestExpandFile(t *testing.T) {
 		{"${file:exportish}", "${cmd:echo no}"},
 	}
 	for _, c := range cases {
-		got, err := Expand(context.Background(), c.in, []string{path})
+		got, err := Expand(c.in, []string{path})
 		if err != nil {
 			t.Errorf("Expand(%q) = %v, want no error", c.in, err)
 		}
@@ -73,10 +69,10 @@ func TestExpandFilePriority(t *testing.T) {
 	other := secretsFile(t, "PW = \"other\"\nONLY = \"other-only\"\n")
 	// The first file that sets the key answers, and a key it does not
 	// carry comes from the next one.
-	if got, err := Expand(context.Background(), "${file:PW}", []string{first, other}); err != nil || got != "first" {
+	if got, err := Expand("${file:PW}", []string{first, other}); err != nil || got != "first" {
 		t.Errorf("Expand = %q, %v; want first", got, err)
 	}
-	if got, err := Expand(context.Background(), "${file:ONLY}", []string{secretsFile(t, "X = \"y\"\n"), other}); err != nil || got != "other-only" {
+	if got, err := Expand("${file:ONLY}", []string{secretsFile(t, "X = \"y\"\n"), other}); err != nil || got != "other-only" {
 		t.Errorf("Expand = %q, %v; want other-only", got, err)
 	}
 }
@@ -118,7 +114,7 @@ func TestExpandFileErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := Expand(context.Background(), c.in, c.files)
+			_, err := Expand(c.in, c.files)
 			if err == nil || err.Error() != c.want {
 				t.Errorf("Expand = %v, want %q", err, c.want)
 			}
@@ -126,101 +122,55 @@ func TestExpandFileErrors(t *testing.T) {
 	}
 	// A directory where the file should be: the OS words the read error
 	// differently on each platform, so only the prefix is pinned.
-	_, err := Expand(context.Background(), "${file:PW}", []string{dir})
+	_, err := Expand("${file:PW}", []string{dir})
 	want := "secret reference ${file:PW}: " + dir + " could not be read:"
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("Expand = %v, want the prefix %q", err, want)
 	}
 }
 
-func TestExpandEnvRemoved(t *testing.T) {
-	want := "secret reference ${env:HOME}: the ${env:...} form is no longer supported; " +
-		"store the value in hqdb.secrets.toml and reference it as ${file:KEY}, or use ${cmd:command}"
-	_, err := Expand(context.Background(), "${env:HOME}", nil)
-	if err == nil || err.Error() != want {
-		t.Errorf("Expand = %v, want %q", err, want)
+func TestRemovedForms(t *testing.T) {
+	// Both removed forms are errors naming the replacement, and both stay
+	// references: a config must not treat either as a literal password.
+	cases := []struct{ in, want string }{
+		{
+			"${env:HOME}",
+			"secret reference ${env:HOME}: the ${env:...} form is no longer supported; " +
+				"store the value in hqdb.secrets.toml and reference it as ${file:KEY}",
+		},
+		{
+			"pre ${cmd:pass show db/prod} post",
+			"secret reference ${cmd:pass show db/prod}: the ${cmd:...} form is no longer supported; " +
+				"store the value in hqdb.secrets.toml and reference it as ${file:KEY}",
+		},
 	}
-	// The removed form is still a reference: a config must not treat it as
-	// a literal password.
-	if !HasReference("${env:HOME}") {
-		t.Error("HasReference(${env:HOME}) = false, want true")
+	for _, c := range cases {
+		_, err := Expand(c.in, nil)
+		if err == nil || err.Error() != c.want {
+			t.Errorf("Expand(%q) = %v, want %q", c.in, err, c.want)
+		}
+		if !HasReference(c.in) {
+			t.Errorf("HasReference(%q) = false, want true", c.in)
+		}
 	}
-}
-
-func TestExpandCmd(t *testing.T) {
-	// echo works under both sh and cmd; the trailing newline is trimmed.
-	got, err := Expand(context.Background(), "${cmd:echo secret}", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "secret" {
-		t.Errorf("got %q, want %q", got, "secret")
-	}
-}
-
-func TestExpandCmdFailed(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("sh stderr redirection syntax")
-	}
-	_, err := Expand(context.Background(), "${cmd:echo boom >&2; exit 3}", nil)
-	want := "secret reference ${cmd:echo boom >&2; exit 3}: command failed: exit status 3: boom"
-	if err == nil || err.Error() != want {
-		t.Errorf("got %v, want %q", err, want)
+	// The message names the first searched file when there is one.
+	path := secretsFile(t, "PW = \"v\"\n")
+	_, err := Expand("${cmd:pass show db/prod}", []string{path})
+	if err == nil || !strings.Contains(err.Error(), "store the value in hqdb.secrets.toml") {
+		t.Errorf("Expand = %v, want the file name in the message", err)
 	}
 }
 
-func TestExpandCmdCanceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err := Expand(ctx, "${cmd:echo canceled}", nil)
-	if err == nil {
-		t.Fatal("a canceled context must fail the command")
+func TestResolveRemovedForm(t *testing.T) {
+	p := map[string]any{"password": "${cmd:pass show db/prod}"}
+	if _, err := Resolve(p, nil); err == nil {
+		t.Fatal("a ${cmd:...} value must fail the profile")
 	}
-	if !strings.Contains(err.Error(), "command failed") {
-		t.Errorf("got %v, want a command failure", err)
+	// A Profile that carries one is reported as a reference by hqdb setup
+	// and hqdb check, so neither treats it as a literal credential.
+	if !HasReference(p["password"].(string)) {
+		t.Error("HasReference on a ${cmd:...} value = false, want true")
 	}
-}
-
-func TestExpandCmdCache(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("sh command chaining syntax")
-	}
-	f := filepath.Join(t.TempDir(), "calls")
-	cmd := "${cmd:echo x >> " + f + "; echo v}"
-	got, err := Expand(context.Background(), cmd, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "v" {
-		t.Errorf("got %q, want %q", got, "v")
-	}
-	if _, err := Expand(context.Background(), cmd, nil); err != nil {
-		t.Fatal(err)
-	}
-	if n := countLines(t, f); n != 1 {
-		t.Errorf("command ran %d times, want 1 (cached)", n)
-	}
-	// An expired entry runs the command again.
-	cacheMu.Lock()
-	for k, e := range cache {
-		cache[k] = cacheEntry{val: e.val, at: now().Add(-cacheTTL - time.Second)}
-	}
-	cacheMu.Unlock()
-	if _, err := Expand(context.Background(), cmd, nil); err != nil {
-		t.Fatal(err)
-	}
-	if n := countLines(t, f); n != 2 {
-		t.Errorf("command ran %d times after expiry, want 2", n)
-	}
-}
-
-func countLines(t *testing.T, path string) int {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.Count(strings.TrimRight(string(data), "\n"), "\n") + 1
 }
 
 func TestResolve(t *testing.T) {
@@ -232,7 +182,7 @@ func TestResolve(t *testing.T) {
 		"conn_str": []any{"Server=127.0.0.1,1433;", "Pwd=${file:PW};"},
 		"mask":     true,
 	}
-	got, err := Resolve(context.Background(), p, []string{path})
+	got, err := Resolve(p, []string{path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +211,7 @@ func TestResolve(t *testing.T) {
 
 func TestResolveError(t *testing.T) {
 	p := map[string]any{"password": "${file:PW}"}
-	if _, err := Resolve(context.Background(), p, []string{filepath.Join(t.TempDir(), "none.toml")}); err == nil {
+	if _, err := Resolve(p, []string{filepath.Join(t.TempDir(), "none.toml")}); err == nil {
 		t.Fatal("a broken reference must fail the whole profile")
 	}
 }
@@ -323,11 +273,12 @@ func TestCheck(t *testing.T) {
 			"secret reference ${file:MISSING}: MISSING is not set in " + path + "; run hqdb setup or add the key"},
 		{"file reference in a list", map[string]any{"conn_str": []any{"Pwd=${file:MISSING};"}},
 			"secret reference ${file:MISSING}: MISSING is not set in " + path + "; run hqdb setup or add the key"},
-		{"empty command", map[string]any{"password": "${cmd:}"},
-			"secret reference ${cmd:}: command is empty"},
 		{"removed env form", map[string]any{"password": "${env:MISSING}"},
 			"secret reference ${env:MISSING}: the ${env:...} form is no longer supported; " +
-				"store the value in hqdb.secrets.toml and reference it as ${file:KEY}, or use ${cmd:command}"},
+				"store the value in hqdb.secrets.toml and reference it as ${file:KEY}"},
+		{"removed cmd form", map[string]any{"password": "${cmd:pass show db/prod}"},
+			"secret reference ${cmd:pass show db/prod}: the ${cmd:...} form is no longer supported; " +
+				"store the value in hqdb.secrets.toml and reference it as ${file:KEY}"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -342,15 +293,5 @@ func TestCheck(t *testing.T) {
 				t.Errorf("Check = %v, want %q", err, c.want)
 			}
 		})
-	}
-}
-
-func TestCheckNeverRunsCommands(t *testing.T) {
-	f := filepath.Join(t.TempDir(), "proof")
-	if err := Check(map[string]any{"password": "${cmd:touch " + f + "}"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(f); err == nil {
-		t.Error("Check executed the command; it must validate without running")
 	}
 }
