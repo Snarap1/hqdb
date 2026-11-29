@@ -256,7 +256,7 @@ HQDB_E2E=1 go test ./...               # MCP and terminal UI e2e against them
 bash testdata/fixtures.sh down
 ```
 
-`testdata/fixtures.toml` is a loopback-only config for those fixtures; point `HQDB_CONFIG` at it to try `hqdb` against them.
+The repo's own `hqdb.toml` points at those fixtures and takes its values from the gitignored `hqdb.secrets.toml` beside it, so `hqdb` run from this directory works against them; `testdata/fixtures.toml` is the flat copy the e2e tests read.
 `docs/demo.tape` records `docs/demo.gif` with [VHS](https://github.com/charmbracelet/vhs) and ffmpeg against the same fixtures; the tape header has the two commands.
 
 Releases are cut by pushing a `v*` tag; `.github/workflows/release.yml` builds static binaries for linux, darwin, and windows and attaches them with `checksums.txt`.

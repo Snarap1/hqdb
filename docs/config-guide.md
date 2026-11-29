@@ -268,7 +268,7 @@ adapter = "mongodb"
 conn_str = "mongodb+srv://app:secret@cluster0.example.mongodb.net/appdb?retryWrites=true"
 ```
 
-`testdata/fixtures.toml` in this repo is a loopback-only fixture config for the e2e tests; copy it to `~/.config/hqdb/config.toml` for working `*-dev` profiles against the containers started by `bash testdata/fixtures.sh up`.
+The repo's own `hqdb.toml` is a loopback-only fixture config for the containers started by `bash testdata/fixtures.sh up`, with the throwaway values in the gitignored `hqdb.secrets.toml` beside it; `testdata/fixtures.toml` is the flat copy the e2e tests read.
 
 ## 4. `conn_str` forms
 

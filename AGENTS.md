@@ -57,6 +57,7 @@ vhs docs/demo.tape                  # re-record the demo; docs/demo.tape has the
 ```
 
 In MCP mode stdout is the protocol channel: diagnostics go to stderr, never `fmt.Print` to stdout.
+The repo's own `hqdb.toml` is the project config for the fixtures, with the values in the gitignored `hqdb.secrets.toml` beside it; `testdata/fixtures.toml` stays the flat copy the e2e tests read.
 ClickHouse in this environment works over HTTP (8123/8443) only.
 Releases come from `.github/workflows/release.yml` on a `v*` tag, which stamps `main.version`; the installers fetch `hqdb_<os>_<arch>.<tar.gz|zip>` and match the binary by file name.
 
