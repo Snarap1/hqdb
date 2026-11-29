@@ -41,6 +41,9 @@ Rules that look like bugs and are not:
 - A bare `name` column is not masked: it is deliberately not a built-in rule; users add it to `[masking] columns`.
 - A phone stored as a bare integer is caught by column name only: the phone detector needs a `+`, `00`, or a national trunk prefix.
 - Profiles are raw `map[string]any` tables read through `config.Opt*` accessors; per-adapter key validation rejects unknown keys with the valid-key list.
+- `hqdb setup` has one store, `hqdb.secrets.toml` beside the config: an OS keyring read would need cgo or per-OS code, and a binary that prints a stored password out of the Credential Manager is what an antivirus treats as an infostealer (ADR-0009).
+- The `${env:...}` and `${cmd:...}` forms are refused, not treated as literals: a config written for them must not send "${cmd:pass show db}" as the password. `${file:KEY}` is the only reference form (ADR-0008).
+- `hqdb.secrets.toml` is plain text mode 0600 beside a config file, and `${file:KEY}` reads the nearest one; a team commits the config and gitignores this file (ADR-0008).
 
 ## Development Commands
 
@@ -54,6 +57,7 @@ vhs docs/demo.tape                  # re-record the demo; docs/demo.tape has the
 ```
 
 In MCP mode stdout is the protocol channel: diagnostics go to stderr, never `fmt.Print` to stdout.
+The repo's own `hqdb.toml` is the project config for the fixtures, with the values in the gitignored `hqdb.secrets.toml` beside it; `testdata/fixtures.toml` stays the flat copy the e2e tests read.
 ClickHouse in this environment works over HTTP (8123/8443) only.
 Releases come from `.github/workflows/release.yml` on a `v*` tag, which stamps `main.version`; the installers fetch `hqdb_<os>_<arch>.<tar.gz|zip>` and match the binary by file name.
 

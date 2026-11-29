@@ -1,0 +1,126 @@
+default_profile = "pg-dev"
+
+# This project's own config: the local development fixtures started by
+# `bash testdata/fixtures.sh up`.
+# It lives here rather than in ~/.config/hqdb/config.toml, so the global file
+# stays free for other databases.
+# Every host is 127.0.0.1 on a non-default port and every password is a
+# ${file:KEY} reference into hqdb.secrets.toml beside this file, which is not
+# committed (see .gitignore).
+# Fixtures are throwaway databases, so every Profile here is read-write.
+# Run hqdb from this directory to use these Profiles: a project config's
+# profiles table replaces the global one whole.
+
+[profiles.pg-dev]
+access = "read-write"
+adapter = "postgres"
+host = "127.0.0.1"
+port = 55432
+user = "hq"
+password = "${file:pg-dev}"
+dbname = "hqdb"
+
+[profiles.pg-dev-empty-password]
+access = "read-write"
+adapter = "postgres"
+host = "127.0.0.1"
+port = 55432
+user = "hq"
+password = ""
+dbname = "hqdb"
+
+[profiles.my-dev]
+access = "read-write"
+adapter = "mysql"
+host = "127.0.0.1"
+port = 53306
+user = "hq"
+password = "${file:my-dev}"
+dbname = "hqdb"
+
+[profiles.ms-dev]
+access = "read-write"
+adapter = "mssql"
+host = "127.0.0.1"
+port = 51433
+user = "sa"
+password = "${file:ms-dev}"
+dbname = "hqdb"
+
+[profiles.ms-odbc-dev]
+access = "read-write"
+adapter = "odbc"
+conn_str = [
+  "Driver={ODBC Driver 18 for SQL Server};",
+  "Server=127.0.0.1,51433;",
+  "Database=hqdb;",
+  "Uid=sa;",
+  "Pwd=${file:ms-odbc-dev};",
+  "Encrypt=no;",
+]
+
+[profiles.ch-dev]
+access = "read-write"
+adapter = "clickhouse"
+host = "127.0.0.1"
+port = 58123
+# The fixture maps the container's HTTP port 8123 to host port 58123, so the
+# port-based default (8123/8443 -> http) needs an explicit value here.
+protocol = "http"
+user = "hq"
+password = "${file:ch-dev}"
+database = "hqdb"
+
+[profiles.ch-native-dev]
+access = "read-write"
+adapter = "clickhouse"
+host = "127.0.0.1"
+port = 59000
+protocol = "native"
+user = "hq"
+password = "${file:ch-native-dev}"
+database = "hqdb"
+
+[profiles.redis-dev]
+access = "read-write"
+adapter = "redis"
+host = "127.0.0.1"
+port = 56379
+
+[profiles.mongo-dev]
+access = "read-write"
+adapter = "mongodb"
+host = "127.0.0.1"
+port = 57017
+user = "hq"
+password = "${file:mongo-dev}"
+auth_source = "admin"
+database = "hqdb"
+
+# No dbname: discovers every database on the server (ADR-0004).
+[profiles.pg-multi]
+access = "read-write"
+adapter = "postgres"
+host = "127.0.0.1"
+port = 55432
+user = "hq"
+password = "${file:pg-multi}"
+
+# hq_narrow: pg_hba.conf admits it to hqdb and hqdb_two only, so discovery
+# without dbname fails and from dbname lists both.
+[profiles.pg-narrow]
+access = "read-write"
+adapter = "postgres"
+host = "127.0.0.1"
+port = 55432
+user = "hq_narrow"
+password = "${file:pg-narrow}"
+
+[profiles.pg-narrow-dbname]
+access = "read-write"
+adapter = "postgres"
+host = "127.0.0.1"
+port = 55432
+user = "hq_narrow"
+password = "${file:pg-narrow-dbname}"
+dbname = "hqdb"

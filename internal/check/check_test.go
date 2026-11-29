@@ -3,11 +3,32 @@ package check
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Snarap1/hqdb/internal/config"
 )
+
+// withSecrets isolates config discovery in a temp HOME whose config
+// directory carries one secrets file, and returns that file's path.
+func withSecrets(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	cfgPath := filepath.Join(dir, "hqdb.toml")
+	if err := os.WriteFile(cfgPath, []byte("[profiles.p]\nadapter = \"postgres\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HQDB_CONFIG", cfgPath)
+	path := filepath.Join(dir, config.SecretFileName)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func testConfig() *config.Config {
 	return &config.Config{
@@ -102,5 +123,61 @@ func TestRunUnknownProfile(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `unknown profile "nope"`) {
 		t.Errorf("got:\n%s", out.String())
+	}
+}
+
+func TestRunChecksSecretReferencesWithoutExecuting(t *testing.T) {
+	// --no-probe reports a secrets file key the file does not carry and
+	// the removed reference forms, without opening a connection.
+	secretsPath := withSecrets(t, "PW = \"v\"\n")
+	cases := []struct {
+		name    string
+		profile map[string]any
+		want    string
+	}{
+		{"missing file key", map[string]any{"adapter": "postgres",
+			"password": "${file:MISSING}"},
+			"secret reference ${file:MISSING}: MISSING is not set in " + secretsPath + "; run hqdb setup or add the key"},
+		{"removed env form", map[string]any{"adapter": "postgres",
+			"password": "${env:HOME}"},
+			"secret reference ${env:HOME}: the ${env:...} form is no longer supported; " +
+				"store the value in " + config.SecretFileName + " and reference it as ${file:KEY}"},
+		{"removed cmd form", map[string]any{"adapter": "redis",
+			"password": "${cmd:pass show db/prod}"},
+			"secret reference ${cmd:pass show db/prod}: the ${cmd:...} form is no longer supported; " +
+				"store the value in " + config.SecretFileName + " and reference it as ${file:KEY}"},
+		{"resolvable file key", map[string]any{"adapter": "postgres",
+			"password": "${file:PW}"}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := &config.Config{Profiles: map[string]map[string]any{"p": c.profile}}
+			var out bytes.Buffer
+			ok := Run(context.Background(), cfg, Options{}, &out)
+			if c.want == "" {
+				if !ok || !strings.Contains(out.String(), "ok") {
+					t.Errorf("a valid reference must pass:\n%s", out.String())
+				}
+				return
+			}
+			if ok || !strings.Contains(out.String(), c.want) {
+				t.Errorf("got pass=%v, output:\n%s\nwant FAIL with %q", ok, out.String(), c.want)
+			}
+		})
+	}
+}
+
+func TestRunHintsAtSetupForLiteralCredentials(t *testing.T) {
+	cfg := &config.Config{Profiles: map[string]map[string]any{
+		"p": {"adapter": "postgres", "password": "plain"},
+	}}
+	var out bytes.Buffer
+	if ok := Run(context.Background(), cfg, Options{}, &out); !ok {
+		t.Errorf("a literal password is valid, want a pass:\n%s", out.String())
+	}
+	want := "p  postgres  read-only  ok  literal credentials; run hqdb setup"
+	got := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")[0]
+	if got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }

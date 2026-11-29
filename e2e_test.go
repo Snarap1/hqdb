@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Snarap1/hqdb/internal/catalog"
+	"github.com/Snarap1/hqdb/internal/config"
 	"github.com/Snarap1/hqdb/internal/ddl"
 	"github.com/Snarap1/hqdb/internal/server"
 )
@@ -45,7 +46,18 @@ func startE2E(t *testing.T) *e2eSession {
 	}
 	// pg-rw and mongo-rw are pg-dev and mongo-dev with read-write access:
 	// the same databases, unscreened.
+	// pg-file is pg-dev with the password behind a ${file:KEY} reference
+	// (ADR-0008): the same database, resolved at open time from the
+	// secrets file below.
 	cfg = append(cfg, []byte(`
+[profiles.pg-file]
+adapter = "postgres"
+host = "127.0.0.1"
+port = 55432
+user = "hq"
+password = "${file:pg-file}"
+dbname = "hqdb"
+
 [profiles.pg-rw]
 adapter = "postgres"
 access = "read-write"
@@ -126,6 +138,10 @@ port = 56379
 `)...)
 	cfgPath := filepath.Join(dir, "hqdb.toml")
 	if err := os.WriteFile(cfgPath, cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretsPath := filepath.Join(dir, config.SecretFileName)
+	if err := os.WriteFile(secretsPath, []byte("pg-file = \"hq\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(bin, "mcp")
@@ -837,4 +853,13 @@ func TestE2EGetDDLUnsupportedAdapters(t *testing.T) {
 	if msg := s.errText("get_ddl", map[string]any{"profile": "mongo-dev", "path": []string{"hqdb", "widgets"}}); !strings.Contains(msg, "get_ddl is not available for mongodb; use run_mongo") {
 		t.Errorf("mongodb message = %q", msg)
 	}
+}
+
+// TestE2ESecretReferences connects through a ${file:KEY} reference, so the
+// expansion is proven end to end: the password comes from the secrets file
+// beside the config, which is the form a team shares.
+func TestE2ESecretReferences(t *testing.T) {
+	s := startE2E(t)
+	var out server.RunQueryOut
+	s.ok("run_query", map[string]any{"profile": "pg-file", "sql": "SELECT 1"}, &out)
 }

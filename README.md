@@ -82,6 +82,10 @@ prod-pg   postgres  read-only   ok
 
 `hqdb check --no-probe` validates the file without connecting; `hqdb check prod-pg` checks one Profile.
 It exits non-zero on any failure, so it drops into CI too.
+A Profile with a password written in the file reports `ok  literal credentials; run hqdb setup`.
+
+`hqdb setup` moves those into a local `hqdb.secrets.toml` beside the config - the one store hqdb has, on every platform including Windows - and rewrites the config line to the `${file:KEY}` reference that reads the value back, keeping every other line of the file as it is ([ADR-0009](docs/adr/0009-hqdb-setup.md)).
+The secrets file is what makes a config shareable: commit the config with `${file:KEY}` references, keep `hqdb.secrets.toml` in `.gitignore`, and a teammate who clones it runs `hqdb setup` once to type their own values.
 
 ## Access modes
 
@@ -236,7 +240,7 @@ Only `default_profile`, `profiles`, and `masking` are accepted at the top level.
 
 Every adapter also takes `access` (`read-only` or `read-write`) and `mask` (`true` or `false`, MCP only).
 An unknown key is rejected with the list of valid options for that adapter.
-[`docs/config-guide.md`](docs/config-guide.md) is the full guide: choosing a file, `conn_str` URL and ODBC-list forms, ClickHouse HTTP vs native, client registration, and troubleshooting.
+[`docs/config-guide.md`](docs/config-guide.md) is the full guide: choosing a file, `conn_str` URL and ODBC-list forms, the `${file:...}` secret reference so a password never has to live in the committed file, ClickHouse HTTP vs native, client registration, and troubleshooting.
 It is self-contained, so you can also hand an agent the link and let it write the config.
 
 ## Build and test
@@ -252,7 +256,7 @@ HQDB_E2E=1 go test ./...               # MCP and terminal UI e2e against them
 bash testdata/fixtures.sh down
 ```
 
-`testdata/fixtures.toml` is a loopback-only config for those fixtures; point `HQDB_CONFIG` at it to try `hqdb` against them.
+The repo's own `hqdb.toml` points at those fixtures and takes its values from the gitignored `hqdb.secrets.toml` beside it, so `hqdb` run from this directory works against them; `testdata/fixtures.toml` is the flat copy the e2e tests read.
 `docs/demo.tape` records `docs/demo.gif` with [VHS](https://github.com/charmbracelet/vhs) and ffmpeg against the same fixtures; the tape header has the two commands.
 
 Releases are cut by pushing a `v*` tag; `.github/workflows/release.yml` builds static binaries for linux, darwin, and windows and attaches them with `checksums.txt`.

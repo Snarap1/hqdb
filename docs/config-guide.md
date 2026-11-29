@@ -42,9 +42,69 @@ Keep each file self-contained, or point `HQDB_CONFIG` at one file and rely on it
 
 ### Credentials
 
-Passwords live in the file in plain text.
-Keep a real-credential config out of version control.
-A committed example should carry placeholders only.
+A password may live in the file in plain text (`password = "..."`, or inside a `conn_str`).
+Keep a real-credential config out of version control; a committed example should carry placeholders or references only.
+
+Instead of the secret itself, any string option may carry a reference to where the secret lives ([ADR-0008](adr/0008-secret-references.md)):
+
+- `${file:KEY}` is the value of `KEY` in the nearest `hqdb.secrets.toml`, a file beside a config file that stays out of version control.
+
+```toml
+[profiles.prod]
+adapter = "postgres"
+host = "db.internal"
+user = "app"
+password = "${file:prod}"                   # hqdb.secrets.toml, the shared-config form
+```
+
+The reference expands inside a longer value too, so it works in both `conn_str` forms (section 4).
+Anything that matches no form is literal text, so a literal password keeps working.
+References are expanded only where a connection is opened; the rest of the program sees the file as written.
+`hqdb check` verifies them without connecting: every `${file:KEY}` must resolve in a local secrets file.
+The older `${env:NAME}` and `${cmd:command}` forms are gone and are errors, not literals, so a config written for them cannot quietly send `"${cmd:pass show db}"` as the password.
+A value that lives in a secret manager is copied into the secrets file once, with the manager's own CLI ([ADR-0008](adr/0008-secret-references.md), [ADR-0009](adr/0009-hqdb-setup.md)).
+
+### Sharing a config with a team (the secrets file)
+
+This is the arrangement the secrets file exists for: the config is committed and shared, every member keeps the values in their own untracked `hqdb.secrets.toml`.
+
+hqdb looks for that file beside every discovered config file, closest first (the working directory and `HQDB_CONFIG` before `$HOME`), then in `$XDG_CONFIG_HOME/hqdb/`.
+The closest file that sets a key answers; a key set to `""` counts as unfilled, not as an empty password.
+The format is flat TOML, written by `hqdb setup` mode 0600:
+
+```toml
+prod = "s3cr et"
+staging = "another"
+```
+
+The key is the Profile name, which is how `hqdb setup` writes it: Profile names are unique in the merged config, so two Profiles cannot share a key, and the file reads as "this value belongs to this Profile". A key you write by hand can be anything.
+
+```
+# .gitignore
+hqdb.secrets.toml
+```
+
+A teammate who just cloned the repository runs `hqdb setup`: the config already carries the references, so the wizard asks for each missing value with a masked prompt and writes it into their own file ([ADR-0009](adr/0009-hqdb-setup.md)).
+Nothing else changes, and the shared config stays the same for everyone.
+
+### Moving credentials into the secrets file (`hqdb setup`)
+
+`hqdb setup` does the move automatically ([ADR-0009](adr/0009-hqdb-setup.md)).
+It lists every literal credential - the `password` key, a password inside a `conn_str` URL, a `Pwd=` value in an ODBC conn_str, but not an empty one - and for each chosen one it writes the value into `hqdb.secrets.toml` beside the config file that contributes the Profile, reads it back to prove the write, and only then rewrites that config line to `${file:<profile>}`.
+The wizard never prints a secret, and rewrites only the line that carried the credential: comments, ordering, and every other value stay as you wrote them.
+The secrets file is written whole (other keys survive, comments do not), atomically and mode 0600, under a header line that says not to commit it.
+
+The secrets file is the only store hqdb has, on every platform including Windows.
+With the `${cmd:...}` form gone there is no way to read a keyring entry, and a native read of the OS store would mean cgo or per-OS code against a single binary - and on Windows a binary that pulls a stored password out of the Credential Manager and prints it is what an antivirus, a store reviewer, and an endpoint agent treat as an infostealer ([ADR-0009](adr/0009-hqdb-setup.md)).
+A credential that already lives in a manager (`pass`, 1Password, Vault, KeePassXC, a keyring) is copied in once with that manager's own CLI:
+
+```sh
+pass show hqdb/prod          # read it out, then write the value into hqdb.secrets.toml
+op read op://team/prod/db/password
+vault kv get -field=password secret/prod/db
+```
+
+The caveat the wizard cannot remove: the secrets file is plain text mode 0600, so it keeps the credential out of the shared config, not out of reach of a process running as the same user.
 
 ## 2. The file shape
 
@@ -208,7 +268,7 @@ adapter = "mongodb"
 conn_str = "mongodb+srv://app:secret@cluster0.example.mongodb.net/appdb?retryWrites=true"
 ```
 
-`testdata/fixtures.toml` in this repo is a loopback-only fixture config for the e2e tests; copy it to `~/.config/hqdb/config.toml` for working `*-dev` profiles against the containers started by `bash testdata/fixtures.sh up`.
+The repo's own `hqdb.toml` is a loopback-only fixture config for the containers started by `bash testdata/fixtures.sh up`, with the throwaway values in the gitignored `hqdb.secrets.toml` beside it; `testdata/fixtures.toml` is the flat copy the e2e tests read.
 
 ## 4. `conn_str` forms
 
@@ -217,6 +277,7 @@ conn_str = "mongodb+srv://app:secret@cluster0.example.mongodb.net/appdb?retryWri
 For `postgres`, `mysql`, `mssql`, and `clickhouse`, `conn_str` may be a URL whose scheme is `postgres://`, `mysql://`, `sqlserver://`, `http://`, `https://`, or `clickhouse://`.
 The path sets the database (`database` for clickhouse, `dbname` otherwise); the authority sets `host`, `port`, `user`, `password`.
 URL parts only fill keys absent from the profile: explicit keys always win.
+Secret references (section 1, Credentials) expand inside the URL, so `postgres://app:${file:prod}@host/db` connects with the value from the secrets file.
 
 ```toml
 [profiles.url-pg]
@@ -231,10 +292,11 @@ An `odbc` profile takes `conn_str` and nothing else; without it the server retur
 
 The ODBC driver is never loaded: the server parses the string itself and connects over TDS with go-mssqldb.
 Recognized keys, case-insensitive: `Driver` (read but unused), `Server` / `Data Source` / `Addr` / `Address` / `Network Address` (`host[,port]`), `Database` / `Initial Catalog`, `Uid` / `User` / `UserName`, `Pwd` / `Password`, `Encrypt`.
-A missing port becomes `1433`; a missing `Server` is the error `ODBC conn_str has no Server: <conn_str>`.
+A missing port becomes `1433`; a missing `Server` is the error `ODBC conn_str has no Server: <conn_str>`, with any `Pwd=`/`Password=` value redacted.
 `Encrypt` maps as: `no`, `false`, `0`, `optional` to `disable`; `strict` to `strict`; anything else, including `yes` and `true`, to `true`.
 
 `conn_str` may be a string or a list of strings, joined with a single space.
+Secret references (section 1, Credentials) expand in each element before the join, so `"Pwd=${file:prod};"` works.
 Real profiles use the list form, and each element ends with `;`:
 
 ```toml
@@ -455,6 +517,11 @@ Masking is defense in depth, not a security boundary: keep a database login with
 | a masked value is wrong, missing, or refused | see the troubleshooting table in [`masking.md`](masking.md#troubleshooting) |
 | `unknown option "<key>" for adapter "<a>"; valid options: ...` | typo, or a key from another adapter |
 | `adapter "odbc" requires conn_str` | an `odbc` profile with no `conn_str` |
+| `secret reference ${file:KEY}: KEY is not set in <path>; run hqdb setup or add the key` | the secrets file beside the config has no such key; run `hqdb setup` to type it, or add the line by hand |
+| `secret reference ${file:KEY}: no secrets file found; looked at ...` | no `hqdb.secrets.toml` where hqdb looks; run `hqdb setup` or check where the config is |
+| `secret reference ${file:KEY}: KEY in <path> is empty` | the key exists with an empty value; fill it in or rerun `hqdb setup` |
+| `secret reference ${env:...}: the ${env:...} form is no longer supported` | an old config; replace it with `${file:KEY}` |
+| `secret reference ${cmd:...}: the ${cmd:...} form is no longer supported` | an old config; read the value out with that command once and write it into `hqdb.secrets.toml` as `${file:KEY}` |
 | `config file could not be found at specified path: <path>` | `HQDB_CONFIG` points at a file that does not exist |
 | a profile from `~/.config` is missing | a higher-priority `profiles` table replaced the whole map |
 | `list_profiles` is empty | the client launched the server from an unexpected working directory, or no candidate file has profiles |
